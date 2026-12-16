@@ -35,3 +35,13 @@
 .ticket-concept-line input[type=number]{width:85px}
 .tariff-fields{border:1px solid var(--line);border-radius:8px;padding:8px}
 .tariff-fields .field{flex:1}
+
+dialog:has(.group-charge-list){width:min(790px,calc(100% - 22px))}
+.group-charge-list{min-width:0}
+.group-charge-list td{font-weight:400}
+.group-charge-list input[type=number]{width:7rem;padding:7px}
+.group-charge-list input[type=checkbox]{width:1.1rem;height:1.1rem;accent-color:#8f632a}
+.receipt-summary{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 14px;margin:0 0 14px;font-size:13px}
+.receipt-summary dt{color:var(--muted)}
+.receipt-summary dd{margin:0;overflow-wrap:anywhere}
+.receipt-note{margin-bottom:10px;font-size:13px;overflow-wrap:anywhere}

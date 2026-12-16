@@ -1,6 +1,6 @@
 {
   "name": "portal-notarial-torres-zevallos",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "Portal notarial de una sede con persistencia SQLite",
   "engines": {
@@ -11,7 +11,8 @@
     "init": "node server/setup.cjs init",
     "start": "node server/index.cjs",
     "backup": "node server/backup.cjs",
-    "reset-password": "node server/setup.cjs reset"
+    "reset-password": "node server/setup.cjs reset",
+    "test": "node --test"
   },
   "dependencies": {
     "qrcode": "^1.5.4"

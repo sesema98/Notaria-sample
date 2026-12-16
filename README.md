@@ -1,6 +1,6 @@
 # Portal Notarial Torres Zevallos
 
-**v0.5 · Piloto para una sede notarial**
+**v0.6 · Piloto para una sede notarial**
 
 Portal web para gestionar trámites, expedientes, cobros y documentos en una sola sede. Usa un servidor Node.js, una base SQLite persistente y perfiles de acceso por función. La instalación local comienza con una base vacía y una cuenta administradora creada por el operador.
 
@@ -26,7 +26,7 @@ Si ya tienes una instalación, respalda la base antes de actualizar. Después de
 | Módulo | Flujo disponible |
 | --- | --- |
 | Operaciones y Legal | Tickets con varios servicios y trámites, liquidación por conceptos, kardex, datos de escritura, índices, revisión y cierre. |
-| Caja y Cobranzas | Apertura, órdenes, pagos parciales, comprobantes internos, anulaciones, egresos y arqueo. Cierre por forma de pago, con impresión y exportación CSV. |
+| Caja y Cobranzas | Apertura, órdenes y cobro de varios trámites del mismo ticket con saldo y pago parcial por concepto. Comprobantes internos, anulaciones, egresos y arqueo por forma de pago. |
 | Documentos y QR | Borradores, aprobación interna, versiones, huella SHA-256, publicación de enlaces de verificación, revocación e historial de consultas web. |
 | Registros Públicos y Visita Notarial | Seguimiento manual de despachos y asientos internos de cartas, libros, viajes y poderes. |
 | Clientes, Alertas y Gestión | Directorio de personas naturales y jurídicas, búsqueda local por documento, alertas con vencimiento, producción y saldos. |
@@ -40,6 +40,14 @@ Si ya tienes una instalación, respalda la base antes de actualizar. Después de
 3. En **Reportes → Documentos Digitales QR**, consulta el historial y el total de visitas web de cada enlace. Revocar el enlace, retirar el documento o sustituir su versión invalida el enlace vigente.
 
 En modo local, el código apunta a la computadora que aloja el servidor. Para verificar desde otros equipos, el despliegue requiere un proxy con TLS, `NOTARIA_PUBLIC_ORIGIN` con el origen HTTPS de la sede y `NOTARIA_SECURE_COOKIE=1`.
+
+## Cobrar varios trámites de un ticket
+
+1. Abre Caja y selecciona **Cobrar** en el ticket de **Pendientes de pago**.
+2. Selecciona los conceptos y ajusta los importes para un pago parcial. El formulario muestra el presupuesto, lo cobrado y el total a pagar.
+3. Registra el pago con la forma de pago y, si corresponde, la referencia bancaria. Se abre un comprobante interno con el desglose por trámite. Los saldos quedan disponibles para el próximo cobro.
+
+La anulación revierte el comprobante completo dentro de la caja de origen abierta. En el arqueo se cuenta una vez y se suma el total cobrado. Consulta el contraste con LEGASYS y el bloqueo de **Pases a escriturar** en [LEEME.md](LEEME.md).
 
 ## Operación y respaldo
 

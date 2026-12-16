@@ -33,7 +33,7 @@ const soles = cents => new Intl.NumberFormat("es-PE", {style:"currency",currency
 const dateText = date => new Intl.DateTimeFormat("es-PE", {day:"2-digit",month:"short",year:"numeric",timeZone:"America/Lima"}).format(new Date(date));
 const now = () => new Date().toISOString();
 const today = () => new Intl.DateTimeFormat("en-CA", {timeZone:"America/Lima",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
-const {stages,balance,payments,received,cashTotal}=Notarial;
+const {stages,balance,payments,received,chargeBalances,operationGroup,receiptGroups,cashTotal}=Notarial;
 let account=null,revision=0,publicOrigin=null,db=Notarial.initial();
 let busy=false;
 const roleIn=(...roles)=>roles.includes(account?.role);
@@ -75,6 +75,7 @@ const groups = [
 const labels = Object.fromEntries(groups.flatMap(([,items]) => items.map(([path,label]) => [path,label])));
 const ticketCode = id => "TK-" + id;
 const caseCode = ticket => ticket.area === "Legal" ? "K-" + ticket.id : ticket.groupSize>1?"TR-"+ticket.id:ticketCode(ticket.id);
+const groupRef = id => '<a class="text-link" href="#operaciones/ticket-'+id+'">'+ticketCode(id)+'</a>';
 const orderCode = order => "OC-" + order.id;
 const paid = ticket => balance(ticket)===0;
 const statusBadge = (text,tone="") => '<span class="badge '+tone+'">'+esc(text)+'</span>';
@@ -168,7 +169,7 @@ function legalIndexResult(items,filter,view){
   ]));
 }
 function groupedTicket(id){
-  const list=db.tickets.filter(t=>t.area==="Operaciones"&&(t.groupId??t.id)===id).sort((a,b)=>a.id-b.id);
+  const list=operationGroup(db,id).sort((a,b)=>a.id-b.id);
   if(!list.length)return heading("Ticket no encontrado","Comprueba la referencia.",link("Volver","operaciones","back"));
   const sums=list.reduce((total,t)=>({price:total.price+t.price,due:total.due+due(t)}),{price:0,due:0});
   const byService=new Map();
@@ -177,10 +178,12 @@ function groupedTicket(id){
     totals.count++;totals.price+=t.price;totals.due+=due(t);
     byService.set(t.service,totals);
   }
-  return heading(ticketCode(id),esc(list[0].client)+(list[0].reference?" · "+esc(list[0].reference):""),link("Volver a Operaciones","operaciones","back"))
+  const collect=canCash()&&list.length>1&&sums.due>0?btn("Cobrar ticket","payGroup",id,"cash","primary"):"";
+  return heading(ticketCode(id),esc(list[0].client)+(list[0].reference?" · "+esc(list[0].reference):""),'<div class="actions">'+link("Volver a Operaciones","operaciones","back")+collect+'</div>')
     +'<div class="metrics">'+metric("Trámites",list.length,"folder")+metric("Importe total",soles(sums.price),"cash")+metric("Saldo total",soles(sums.due),"receipt")+'</div>'
     +panel("Liquidación por servicio",table(["Servicio","Trámites","Importe","Saldo"],Array.from(byService,([name,row])=>[esc(name),row.count,soles(row.price),soles(row.due)])))
-    +panel("Trámites del ticket",ticketTable(list));
+    +panel("Trámites del ticket",ticketTable(list))
+    +(canCash()&&list.some(t=>payments(t).length)?panel("Historial de cobros",movementTable(null,list)):"");
 }
 function actPanel(t){
   if(t.area!=="Legal"||!roleIn("administrador","notario","legal"))return "";
@@ -285,7 +288,8 @@ function ticketDetail(ticket) {
       +(active&&canEditTicket()?btn("Editar notas","notes",ticket.id,"edit"):"")
       +(canEditTicket()&&[2,3].includes(ticket.stage)?btn("Devolver para corrección","return",ticket.id):"")+'</div>')
     +panel("Liquidación y Caja",'<dl><dt>Importe</dt><dd>'+soles(ticket.price)+'</dd><dt>Cobrado</dt><dd>'+soles(received(ticket))+'</dd><dt>Saldo</dt><dd>'+soles(due(ticket))+'</dd><dt>Estado de pago</dt><dd>'+paymentBadge(ticket)+'</dd></dl>'
-      +(canCash()&&due(ticket)>0?btn("Registrar cobro","pay",ticket.id,"cash","primary"):""))+'</div>'
+      +(canCash()&&due(ticket)>0?(ticket.groupSize>1?btn("Cobrar ticket","payGroup",ticket.groupId,"cash","primary")
+        :btn("Registrar cobro","pay",ticket.id,"cash","primary")):""))+'</div>'
     +actPanel(ticket)
     +(ticket.charges?.length?panel("Conceptos de la liquidación",chargeTable(ticket.charges)):"")
     +panel("Participantes",table(["Nombre","Calidad",""],ticket.participants.map(item=>[esc(item.name),esc(item.role),ticket.stage<3&&canEditTicket()?btn("Retirar","participantRemove",ticket.id+"|"+item.id):""]),"No hay participantes visibles."),ticket.stage<3&&canEditTicket()?btn("Añadir participante","participant",ticket.id,"plus"):"")
@@ -325,22 +329,42 @@ function closureView(id) {
 }
 
 function receiptView(number) {
-  const ticket=db.tickets.find(t=>payments(t).some(p=>p.receipt===number));
-  if(!ticket)return heading("Comprobante interno no encontrado","Comprueba la numeración en Movimientos de Caja.",link("Movimientos","caja/movimientos","back"));
-  const payment=payments(ticket).find(p=>p.receipt===number);
+  const entries=receiptGroups(db,{receipt:number}).get(number);
+  if(!entries)return heading("Comprobante interno no encontrado","Comprueba la numeración en Movimientos de Caja.",link("Movimientos","caja/movimientos","back"));
+  const {payment}=entries[0];
+  const total=receiptTotal(entries);
+  const status=statusBadge(payment.voided?"Anulado":"Vigente",payment.voided?"bad":"good");
+  const rows=entries.sort((a,b)=>a.ticket.id-b.ticket.id).flatMap(({ticket,payment})=>{
+    if(!payment.allocations)return [[detailRef(ticket),esc(ticket.service),soles(payment.amount)]];
+    const charges=chargeBalances(ticket);
+    return payment.allocations.map(({line,amount})=>[
+      detailRef(ticket),esc(charges[line].name)+'<small>'+esc(ticket.service)+'</small>',soles(amount)
+    ]);
+  });
   return heading(esc(number),"Comprobante de control interno · "+dateText(payment.date),link("Movimientos","caja/movimientos","back"))
     +panel("Detalle del cobro",'<p class="notice">Control de caja de la sede. Sin validez como comprobante electrónico tributario.</p>'
-      +table(["Trámite","Cliente","Servicio","Forma","Importe","Estado"],[[detailRef(ticket),esc(ticket.client),esc(ticket.service),
-        esc(payment.method),soles(payment.amount),statusBadge(payment.voided?"Anulado":"Vigente",payment.voided?"bad":"good")]])
-      +(payment.reference?'<p>Referencia de pago: '+esc(payment.reference)+'</p>':"")
-      +(payment.voided?'<p>Motivo de anulación: '+esc(payment.reason)+'</p>':""),btn("Imprimir ficha","print","","receipt"));
+      +'<dl class="receipt-summary"><dt>Cliente</dt><dd>'+esc(entries[0].ticket.client)+'</dd>'
+      +(payment.groupId?'<dt>Ticket</dt><dd>'+groupRef(payment.groupId)+'</dd>':"")
+      +'<dt>Forma de pago</dt><dd>'+esc(payment.method)+'</dd><dt>Estado</dt><dd>'+status+'</dd></dl>'
+      +(payment.reference?'<p class="receipt-note">Referencia de pago: '+esc(payment.reference)+'</p>':"")
+      +(payment.voided?'<p class="receipt-note">Motivo de anulación: '+esc(payment.reason)+'</p>':"")
+      +table(["Trámite","Concepto o servicio","Importe"],[...rows,["","<strong>Total</strong>","<strong>"+soles(total)+"</strong>"]]),
+      btn("Imprimir ficha","print","","receipt"));
 }
-function movementTable(sessionId=null) {
-  return table(["Comprobante","Ticket","Forma de pago","Importe","Estado","Acción"],db.tickets.flatMap(ticket => payments(ticket).filter(payment=>!sessionId||sessionId===payment.session).map(payment => [
-    '<a class="text-link" href="#caja/'+esc(payment.receipt)+'">'+esc(payment.receipt)+'</a>',detailRef(ticket),esc(payment.method),soles(payment.amount),
-    payment.voided ? statusBadge("Anulado","bad") : statusBadge("Vigente","good"),
-    payment.voided ? esc(payment.reason) : (payment.session===db.cash?.id&&ticket.stage<4 ? btn("Anular","void",ticket.id+"|"+payment.receipt) : "—")
-  ])));
+const receiptTotal = entries => entries.reduce((sum,{payment})=>sum+payment.amount,0);
+function movementTable(sessionId=null,tickets=db.tickets) {
+  const groups=Array.from(receiptGroups({tickets},{session:sessionId})).sort(([a],[b])=>b.localeCompare(a,"es",{numeric:true}));
+  return table(["Comprobante","Ticket","Forma de pago","Importe","Estado","Acción"],groups.map(([number,entries])=>{
+    const {ticket,payment}=entries[0];
+    const canVoid=payment.session===db.cash?.id&&entries.every(entry=>entry.ticket.stage<4);
+    return [
+      '<a class="text-link" href="#caja/'+esc(number)+'">'+esc(number)+'</a>',
+      payment.groupId?groupRef(payment.groupId)+'<small>'+entries.length+(entries.length===1?' trámite':' trámites')+'</small>':detailRef(ticket),
+      esc(payment.method),soles(receiptTotal(entries)),
+      payment.voided ? statusBadge("Anulado","bad") : statusBadge("Vigente","good"),
+      payment.voided ? esc(payment.reason) : (canVoid?btn("Anular","void",ticket.id+"|"+number):"—")
+    ];
+  }));
 }
 function detailRef(ticket) {
   return '<a class="text-link" href="#'+(ticket.area==="Legal"?"legal":"operaciones")+'/'+ticket.id+'">'+caseCode(ticket)+'</a>';
@@ -503,10 +527,23 @@ function filtered() {
         && (value("stage")==="" || ticket.stage===Number(value("stage")))
         && (!value("payment") || paid(ticket)===(value("payment")==="paid"))),area);
     }
-    case "caja":
-      return table(["Referencia","Cliente y servicio","Saldo","Acción"],base.filter(t=>!paid(t)).map(t=>[
-        detailRef(t),esc(t.client)+'<small>'+esc(t.service)+'</small>',soles(due(t)),btn("Cobrar","pay",t.id,"cash")
-      ]),"No hay pagos pendientes con estos filtros.");
+    case "caja": {
+      const groupIds=new Set();
+      const rows=[];
+      for(const t of base){
+        if(t.groupSize>1){
+          if(groupIds.has(t.groupId))continue;
+          groupIds.add(t.groupId);
+          const items=operationGroup(db,t.groupId);
+          const pending=items.filter(ticket=>!paid(ticket));
+          if(pending.length)rows.push([groupRef(t.groupId),esc(t.client)+'<small>'+pending.length+' de '+items.length+
+            ' trámites con saldo</small>',soles(pending.reduce((sum,ticket)=>sum+due(ticket),0)),btn("Cobrar","payGroup",t.groupId,"cash")]);
+        }else if(!paid(t)){
+          rows.push([detailRef(t),esc(t.client)+'<small>'+esc(t.service)+'</small>',soles(due(t)),btn("Cobrar","pay",t.id,"cash")]);
+        }
+      }
+      return table(["Referencia","Cliente y servicio","Saldo","Acción"],rows,"No hay pagos pendientes con estos filtros.");
+    }
     case "cobranzas": {
       const sums=new Map();
       for (const ticket of db.tickets.filter(t=>normalize(t.client).includes(query))) {
@@ -760,8 +797,52 @@ function payTicket(id,orderId){
       return {message:"Comprobante interno "+result.receipt+" registrado."};
     },"Registrar pago");
 }
-function reasonModal(title, command, payload, label="Confirmar") {
-  modal(title,field("Motivo",input("reason","text",'required maxlength="150"'),true),async data=>{
+function payGroup(id){
+  const tickets=operationGroup(db,id).sort((a,b)=>a.id-b.id);
+  if(tickets.length<2||tickets.every(paid)){toast("El ticket no tiene saldo disponible.");return;}
+  if(!db.cash){modal("Caja cerrada",'<p class="notice">Abre caja antes de registrar el pago.</p>'+btn("Abrir caja","cashOpen","","cash","primary"));return;}
+  const formTickets=tickets.map(ticket=>({ticket,lines:chargeBalances(ticket).map(charge=>({
+    ...charge,key:ticket.id+"-"+charge.line
+  }))}));
+  const rows=formTickets.flatMap(({ticket,lines})=>lines.filter(line=>line.total>0).map(line=>{
+    const label=line.name+" en "+caseCode(ticket);
+    const available=line.due>0;
+    return [
+      available?input("use-"+line.key,"checkbox",'checked aria-label="'+esc("Cobrar "+label)+'"'):"—",
+      caseCode(ticket)+'<small>'+esc(ticket.service)+'</small>',esc(line.name),
+      soles(line.total),soles(line.paid),
+      available?input("amount-"+line.key,"number",'required min="0.01" max="'+(line.due/100).toFixed(2)
+        +'" step="0.01" value="'+(line.due/100).toFixed(2)+'" aria-label="'+esc("Monto de "+label)+'"'):soles(0)
+    ];
+  }));
+  modal("Cobrar ticket "+ticketCode(id),
+    '<div class="field full group-charge-list">'+table(["Cobrar","Trámite","Concepto","Presupuesto","Pagado","Monto (S/)"],rows)+'</div>'
+    +'<p class="notice field full">Total a pagar <strong id="group-charge-total" aria-live="polite"></strong></p>'
+    +field("Forma de pago",select("method",Notarial.methods.map(m=>[m,m])))
+    +field("Referencia para transferencia o tarjeta",input("reference","text",'maxlength="100"')),
+    async data=>{
+      const items=formTickets.map(({ticket,lines})=>({id:ticket.id,allocations:lines.filter(line=>data.has("use-"+line.key))
+        .map(line=>({line:line.line,amount:amount(data,"amount-"+line.key)}))})).filter(item=>item.allocations.length);
+      if(!items.length)error("Selecciona al menos un concepto a cobrar.");
+      const result=await perform("cash.groupPayment",{id,items,method:data.get("method"),reference:String(data.get("reference"))});
+      return {path:"caja/"+result.receipt,message:"Comprobante interno "+result.receipt+" registrado."};
+    },"Registrar pago");
+  const form=$("#dialog-form",dialog);
+  const updateTotal=()=>{
+    let total=0;
+    for(const check of form.querySelectorAll('input[name^="use-"]')){
+      const amountInput=form.elements.namedItem("amount-"+check.name.slice(4));
+      amountInput.disabled=!check.checked;
+      if(check.checked&&amountInput.validity.valid)total+=Math.round(amountInput.valueAsNumber*100);
+    }
+    $("#group-charge-total",form).textContent=soles(total);
+  };
+  form.addEventListener("input",updateTotal);
+  updateTotal();
+}
+function reasonModal(title, command, payload, label="Confirmar", explanation="") {
+  modal(title,(explanation?'<p class="notice field full">'+esc(explanation)+'</p>':"")
+    +field("Motivo",input("reason","text",'required maxlength="150"'),true),async data=>{
     await perform(command,{...payload,reason:required(data,"reason","el motivo")});
   },label);
 }
@@ -1081,9 +1162,12 @@ document.addEventListener("click",event=>{
       case "cashOpen":opening();break;
       case "cashClose":closeCash();break;
       case "pay":payTicket(arg);break;
+      case "payGroup":payGroup(arg);break;
       case "void":{
         const [id,receipt]=arg.split("|");
-        reasonModal("Anular comprobante interno","cash.void",{id,receipt},"Anular");break;
+        const entries=receiptGroups(db,{receipt}).get(receipt);
+        reasonModal("Anular comprobante interno","cash.void",{id,receipt},"Anular",
+          entries?.[0]?.payment.groupId?"La anulación revierte todos los importes de este comprobante y restablece el saldo de sus conceptos.":"");break;
       }
       case "expense":
         modal("Registrar egreso",field("Concepto",input("reason","text",'required maxlength="180"'),true)+field("Importe en soles",moneyInput("amount"),true),

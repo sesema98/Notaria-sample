@@ -39,15 +39,50 @@
   function payments(t) { return [...(t.previousPayments || []), ...(t.payment ? [t.payment] : [])]; }
   function received(t) { return payments(t).reduce((sum, p) => sum + (p.voided ? 0 : p.amount), 0); }
   function balance(t) { return t.price - received(t); }
+  function chargeBalances(ticket) {
+    const charges=ticket.charges?.length ? ticket.charges : [{name:"Tarifa base",total:ticket.price}];
+    const lines=charges.map((charge,line)=>({...charge,line,paid:0,due:charge.total}));
+    let unapplied=0;
+    for(const payment of payments(ticket)){
+      if(payment.voided)continue;
+      if(!payment.allocations){unapplied+=payment.amount;continue;}
+      for(const {line,amount} of payment.allocations){
+        lines[line].paid+=amount;
+        lines[line].due-=amount;
+      }
+    }
+    // Historical payments have only a total. Assign it in tariff order after reserving explicit allocations.
+    for(const line of lines){
+      const share=Math.min(unapplied,line.due);
+      line.paid+=share;
+      line.due-=share;
+      unapplied-=share;
+    }
+    return lines;
+  }
+  function operationGroup(state,id) {
+    return state.tickets.filter(t=>t.area==="Operaciones"&&String(t.groupId??t.id)===String(id));
+  }
+  function receiptGroups(state,{session,receipt}={}) {
+    const groups=new Map();
+    for(const ticket of state.tickets){
+      for(const payment of payments(ticket)){
+        if(session!=null&&payment.session!==session || receipt!=null&&payment.receipt!==receipt)continue;
+        const entries=groups.get(payment.receipt)??[];
+        entries.push({ticket,payment});
+        groups.set(payment.receipt,entries);
+      }
+    }
+    return groups;
+  }
   function cashSummary(state,session) {
     const totals=Object.fromEntries(methods.map(method=>[method,0]));
-    let voided=0, count=0;
-    for(const ticket of state.tickets) {
-      for(const payment of payments(ticket)) {
-        if(payment.session!==session)continue;
-        if(payment.voided)voided+=payment.amount;
-        else{totals[payment.method]+=payment.amount;count++;}
-      }
+    let voided=0,count=0;
+    for(const entries of receiptGroups(state,{session}).values()){
+      const {payment}=entries[0];
+      const total=entries.reduce((sum,entry)=>sum+entry.payment.amount,0);
+      if(payment.voided)voided+=total;
+      else{totals[payment.method]+=total;count++;}
     }
     const expenses=state.expenses.reduce((sum,e)=>sum+(e.session===session&&!e.voided?e.amount:0),0);
     return {totals,voided,count,expenses,netCash:totals.Efectivo-expenses};
@@ -150,6 +185,15 @@
     const save = (list,record) => {list.unshift(record);return record;};
     const ticket = permitted => scope(get(state.tickets,payload.id,"el trámite"),role,permitted);
     const serviceAreas = role==="operaciones" ? ["Operaciones"] : role==="legal" ? ["Legal"] : areas;
+    const nextReceipt = () => "R001-"+String(state.nextReceipt++).padStart(6,"0");
+    const recordPayment = (t,payment,order=null) => {
+      if(t.payment)(t.previousPayments ||= []).push(t.payment);
+      t.payment=payment;
+      const {receipt,amount}=payment;
+      if(order)Object.assign(order,{state:"Emitida",receipt,amount});
+      else if(!balance(t)) for(const o of state.orders) if(o.ticketId===t.id&&o.state==="Pendiente") Object.assign(o,{state:"Pagada en Caja",receipt,amount});
+      log(t,"Cobro registrado · "+receipt);
+    };
     let result={};
     switch(command){
       case "ticket.create": {
@@ -282,24 +326,57 @@
         if(order && (order.ticketId!==t.id || order.state!=="Pendiente" || amount!==balance(t))) fail("La conversión requiere una orden pendiente y cobrar el saldo completo.");
         const method=choice(payload.method,methods,"la forma de pago");
         const ref=text(payload.reference,"la referencia bancaria",100,method==="Efectivo");
-        const receipt="R001-"+String(state.nextReceipt++).padStart(6,"0");
-        if(t.payment)(t.previousPayments ||= []).push(t.payment);
-        t.payment={receipt,method,date:now,amount,session:state.cash.id,orderId:order?.id ?? null,reference:ref,user};
-        if(order)Object.assign(order,{state:"Emitida",receipt,amount});
-        else if(!balance(t)) for(const o of state.orders) if(o.ticketId===t.id&&o.state==="Pendiente") Object.assign(o,{state:"Pagada en Caja",receipt,amount});
-        log(t,"Cobro registrado · "+receipt);
+        const receipt=nextReceipt();
+        recordPayment(t,{receipt,method,date:now,amount,session:state.cash.id,orderId:order?.id ?? null,reference:ref,user},order);
+        result={receipt};
+        break;
+      }
+      case "cash.groupPayment": {
+        allowed(role,cashRoles);
+        if(!state.cash)fail("Abre caja antes de registrar el pago.");
+        const group=operationGroup(state,payload.id);
+        if(group.length<2)fail("No se encontró un ticket agrupado de Operaciones.");
+        const method=choice(payload.method,methods,"la forma de pago");
+        const reference=text(payload.reference,"la referencia bancaria",100,method==="Efectivo");
+        if(!Array.isArray(payload.items)||!payload.items.length||payload.items.length>group.length)fail("Selecciona los trámites y conceptos a cobrar.");
+        const selected=new Set();
+        const items=payload.items.map(item=>{
+          if(!item||typeof item!=="object")fail("Revisa el trámite seleccionado.");
+          const t=get(group,item.id,"el trámite en este ticket");
+          if(selected.has(t.id))fail("Cada trámite puede aparecer una sola vez.");
+          selected.add(t.id);
+          const lines=chargeBalances(t);
+          if(!Array.isArray(item.allocations)||!item.allocations.length||item.allocations.length>lines.length)fail("Selecciona los conceptos a cobrar.");
+          const seen=new Set();
+          const allocations=item.allocations.map(allocation=>{
+            const line=allocation?.line;
+            if(!Number.isInteger(line)||!lines[line]||seen.has(line))fail("Revisa los conceptos seleccionados.");
+            seen.add(line);
+            const amount=money(allocation.amount,"el concepto");
+            if(amount>lines[line].due)fail("El importe excede el saldo del concepto.");
+            return {line,amount};
+          });
+          return {t,allocations,amount:allocations.reduce((sum,line)=>sum+line.amount,0)};
+        });
+        const receipt=nextReceipt();
+        const common={receipt,method,reference,date:now,session:state.cash.id,groupId:group[0].groupId,orderId:null,user};
+        for(const {t,amount,allocations} of items)recordPayment(t,{...common,amount,allocations});
         result={receipt};
         break;
       }
       case "cash.void": {
         const t=ticket(cashRoles);
-        const payment=payments(t).find(p=>p.receipt===payload.receipt);
-        if(!payment || payment.voided || payment.session!==state.cash?.id) fail("La anulación requiere la caja de origen abierta y un comprobante vigente.");
-        if(t.stage===4) fail("Solicita el procedimiento de rectificación del expediente concluido.");
+        const receipt=text(payload.receipt,"el comprobante",40);
+        const entries=receiptGroups(state,{receipt}).get(receipt);
+        if(!entries?.some(entry=>entry.ticket===t)||entries.some(({payment})=>payment.voided||payment.session!==state.cash?.id))fail("La anulación requiere la caja de origen abierta y un comprobante vigente.");
+        if(entries.some(({ticket})=>ticket.stage===4))fail("Solicita el procedimiento de rectificación del expediente concluido.");
         const reason=text(payload.reason,"el motivo",150);
-        Object.assign(payment,{voided:true,reason,voidDate:now,voidBy:user});
-        state.orders.filter(o=>o.receipt===payment.receipt).forEach(o=>{o.state="Anulada";});
-        log(t,"Cobro anulado · "+payment.receipt);
+        for(const {ticket,payment} of entries){
+          Object.assign(payment,{voided:true,reason,voidDate:now,voidBy:user});
+          log(ticket,"Cobro anulado · "+receipt);
+        }
+        state.orders.filter(o=>o.receipt===receipt).forEach(o=>{o.state="Anulada";});
+        result={receipt};
         break;
       }
       case "order.create": {
@@ -619,7 +696,7 @@
     state.audit.unshift({id,date:now,user,role,command,resource:String(result.id ?? result.receipt ?? payload.id ?? "")});
     return result;
   }
-  const api={initial,act,byId,payments,received,balance,cashTotal,cashSummary,activePublication,records,serviceRecord,cnlStatus,day,conceptTypes,tariffConcepts,registerRule,clientDocument,personTypes,documentTypes,stages,methods,roles};
+  const api={initial,act,byId,payments,received,balance,chargeBalances,operationGroup,receiptGroups,cashTotal,cashSummary,activePublication,records,serviceRecord,cnlStatus,day,conceptTypes,tariffConcepts,registerRule,clientDocument,personTypes,documentTypes,stages,methods,roles};
   if(typeof module==="object"&&module.exports)module.exports=api;
   else root.Notarial=api;
 })(globalThis);
