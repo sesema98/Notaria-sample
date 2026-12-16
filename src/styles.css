@@ -45,3 +45,16 @@ dialog:has(.group-charge-list){width:min(790px,calc(100% - 22px))}
 .receipt-summary dt{color:var(--muted)}
 .receipt-summary dd{margin:0;overflow-wrap:anywhere}
 .receipt-note{margin-bottom:10px;font-size:13px;overflow-wrap:anywhere}
+
+.writing-modes .button[aria-pressed=true]{background:#f3e6c8;color:#583d16;border-color:#e6cf9c}
+.writing-bars{display:grid;gap:8px;list-style:none;margin:0;padding:0;font-size:13px}
+.writing-bars li{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(3rem,2fr) 2rem;align-items:center;gap:10px}
+.writing-bars li span{overflow-wrap:anywhere}
+.writing-bars meter{width:100%;height:17px;accent-color:#946624}
+.writing-bars meter::-webkit-meter-optimum-value{background:#b78a43}
+.legal-note-list+.legal-note-list{margin-top:12px}
+.legal-note-list summary{cursor:pointer;font-size:13px;font-weight:700}
+.legal-note-list>p,.legal-note{margin:8px 0 0;font-size:13px}
+.legal-note{padding:10px 12px;border:1px solid var(--line);border-radius:8px}
+.legal-note p{margin:7px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.legal-note small{display:block;color:var(--muted);overflow-wrap:anywhere}

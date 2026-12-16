@@ -39,6 +39,7 @@ let busy=false;
 const roleIn=(...roles)=>roles.includes(account?.role);
 const canCash=()=>roleIn("administrador","notario","caja");
 const canApprove=()=>roleIn("administrador","notario");
+const canReviewLegal=()=>roleIn(...Notarial.legalRoles);
 const canEditTicket=()=>roleIn("administrador","notario","operaciones","legal");
 const canArchive=()=>roleIn("administrador","notario","legal","archivo");
 async function api(path, data) {
@@ -136,8 +137,9 @@ function home() {
 function filterBar(search, extra="") {
   return '<div class="filters"><input data-filter="query" type="search" aria-label="Buscar en esta vista" placeholder="'+search+'">'+extra+'</div><div id="results"></div>';
 }
-function dateFields(){
-  return field("Desde",'<input type="date" data-filter="from">')+field("Hasta",'<input type="date" data-filter="to">');
+function dateFields(from="",to=""){
+  return field("Desde",'<input type="date" data-filter="from" value="'+esc(from)+'">')
+    +field("Hasta",'<input type="date" data-filter="to" value="'+esc(to)+'">');
 }
 function proceedings(area) {
   return heading(area==="Legal"?"Legal y Kardex":"Operaciones",area==="Legal"
@@ -292,11 +294,26 @@ function ticketDetail(ticket) {
         :btn("Registrar cobro","pay",ticket.id,"cash","primary")):""))+'</div>'
     +actPanel(ticket)
     +(ticket.charges?.length?panel("Conceptos de la liquidación",chargeTable(ticket.charges)):"")
+    +(ticket.area==="Legal"&&canReviewLegal()?legalNotesPanel(ticket):"")
     +panel("Participantes",table(["Nombre","Calidad",""],ticket.participants.map(item=>[esc(item.name),esc(item.role),ticket.stage<3&&canEditTicket()?btn("Retirar","participantRemove",ticket.id+"|"+item.id):""]),"No hay participantes visibles."),ticket.stage<3&&canEditTicket()?btn("Añadir participante","participant",ticket.id,"plus"):"")
     +panel("Documentos internos",docTable(db.documents.filter(d=>d.ticketId===ticket.id)),active&&(canEditTicket()||canArchive())?btn("Nuevo documento","document",ticket.id,"plus"):"")
     +(ticket.area==="Legal"&&ticket.stage===4&&canArchive()?panel("Despacho registral",registryTable(db.registry.filter(r=>r.ticketId===ticket.id)),btn("Preparar despacho","registry",ticket.id,"plus")):"")
     +panel("Alertas del trámite",alertsTable(db.alerts.filter(a=>a.ticketId===ticket.id)),active?btn("Nueva alerta","alert",ticket.id,"plus"):"")
     +panel("Historial",'<ol class="timeline">'+ticket.history.slice().reverse().map(event=>'<li>'+esc(event.label)+'<small>'+dateText(event.date)+' · '+esc(event.user)+'</small></li>').join("")+'</ol>');
+}
+function legalNotesPanel(ticket){
+  const notes=ticket.legalNotes||[];
+  const list=(title,items,inactive=false)=>'<details class="legal-note-list" '+(inactive?"":"open")+'><summary>'+title+' ('+items.length+')</summary>'
+    +(items.length?items.map(note=>'<article class="legal-note"><div class="actions">'
+      +statusBadge(note.type,note.type==="Urgente"?"bad":"neutral")
+      +'<span class="muted">'+esc(note.user)+' · '+dateText(note.date)+'</span></div>'
+      +'<p>'+esc(note.detail)+'</p>'
+      +(inactive?'<small>Desactivada por '+esc(note.deactivatedBy)+' · '+dateText(note.deactivated)+' · '+esc(note.reason)+'</small>'
+        :ticket.stage<4&&(note.user===account.user||canApprove())?btn("Desactivar nota","legalNoteDeactivate",ticket.id+"|"+note.id):"")
+      +'</article>').join(""):'<p class="muted">Sin notas en esta vista.</p>')+'</details>';
+  return panel("Notas legales",list("Activas",notes.filter(note=>!note.deactivated))
+    +list("Desactivadas",notes.filter(note=>note.deactivated),true),
+    ticket.stage<4?btn("Nueva nota legal","legalNote",ticket.id,"plus"):"");
 }
 function cash(view) {
   if(view?.startsWith("R001-"))return receiptView(view);
@@ -305,7 +322,7 @@ function cash(view) {
   const controls=db.cash ? btn("Registrar egreso","expense","","cash")+btn("Cerrar caja","cashClose","","cash") : btn("Abrir caja","cashOpen","","cash","primary");
   const body = view==="movimientos" ? movementTable()+'<h3>Egresos</h3>'+table(["Fecha","Concepto","Importe"],db.expenses.map(e=>[dateText(e.date),esc(e.reason),soles(e.amount)]))
     : view==="cierres" ? table(["Fecha","Fondo inicial","Efectivo neto","Efectivo esperado","Efectivo contado","Diferencia",""],db.closures.map(c=>[dateText(c.closed),soles(c.fund),soles(c.cashTotal),soles(c.fund+c.cashTotal),soles(c.count),soles(c.count-c.fund-c.cashTotal),link("Ver cierre","caja/cierre-"+c.id,"eye")]))
-    : filterBar("Buscar ticket, kardex, cliente o servicio");
+    : filterBar("Buscar ticket, kardex, cliente o servicio",dateFields());
   return heading("Caja","Apertura, cobros, movimientos y arqueo de la sesión.",controls)
     +'<div class="notice"><strong>'+status+'</strong>'+(db.cash ? ' · Fondo inicial '+soles(db.cash.fund) : '')+'</div>'
     +tabs("caja",[["pendientes","Pendientes de pago"],["movimientos","Movimientos"],["cierres","Cierres"]],view)
@@ -383,11 +400,64 @@ function collections(view) {
         order.state==="Pendiente" ? btn("Convertir","convert",order.id,"receipt")+btn("Cancelar","orderCancel",order.id) : esc(order.receipt || "—")];
     })));
 }
+function reportNav(view){
+  if(roleIn("caja"))return "";
+  const options=[["operativo","Operativo"],["qr","Documentos Digitales QR"]];
+  if(canReviewLegal())options.splice(1,0,["pendientes-escriturar","Pendientes de escriturar"]);
+  return tabs("reportes",options,view);
+}
+function writingReport(){
+  const current=today();
+  const users=Array.from(new Set(Notarial.pendingWriting(db).map(row=>row.user))).sort((a,b)=>a.localeCompare(b,"es"));
+  return heading("Pendientes de escriturar","Consulta los kárdex con minuta interna o parte de trabajo vigente que siguen sin instrumento.")
+    +reportNav("pendientes-escriturar")
+    +panel("Filtros",'<div id="writing-filters" class="filters"><input data-filter="query" type="search" aria-label="Buscar por servicio, usuario o kárdex" placeholder="Servicio, usuario o kárdex">'
+      +field("Usuario",'<select data-filter="user">'+selectOptions([["","Todos los usuarios"],...users.map(user=>[user,user])],"")+'</select>')
+      +dateFields(current.slice(0,8)+"01",current)+btn("Limpiar filtros","writingReset")+'</div>')
+    +'<div class="actions writing-modes" role="group" aria-label="Vista del reporte">'
+    +'<button type="button" class="button outline" aria-pressed="true" data-action="writingMode" data-arg="data">Datos</button>'
+    +'<button type="button" class="button outline" aria-pressed="false" data-action="writingMode" data-arg="charts">Gráficos</button></div><div id="results"></div>';
+}
+function writingResults(value){
+  const start=value("from"),end=value("to"),user=value("user"),query=normalize(value("query").trim());
+  if(start&&end&&start>end)return '<p class="notice">La fecha Desde debe ser anterior o igual a Hasta.</p>';
+  const rows=Notarial.pendingWriting(db).filter(row=>{
+    const date=Notarial.day(row.date);
+    return (!start||date>=start)&&(!end||date<=end)&&(!user||row.user===user)
+      &&normalize([caseCode(row.ticket),"K"+row.ticket.id,row.ticket.service,row.user].join(" ")).includes(query);
+  });
+  const users=new Set(rows.map(row=>row.user)),services=new Set(rows.map(row=>row.ticket.service));
+  const metrics='<div class="metrics">'+metric("Pendientes",rows.length,"clock")+metric("Usuarios",users.size,"people")
+    +metric("Servicios",services.size,"folder")+'</div>';
+  if($('[data-action="writingMode"][aria-pressed="true"]').dataset.arg==="data"){
+    const dateTime=new Intl.DateTimeFormat("es-PE",{dateStyle:"short",timeStyle:"short",timeZone:"America/Lima"});
+    return metrics+panel("Resultado del reporte",table(["Kárdex","Registro","Servicio","Etapa actual","Fecha del documento","Usuario"],
+      rows.map(({ticket,date,user})=>[detailRef(ticket),esc(ticket.record||"—"),esc(ticket.service),stageBadge(ticket),
+        dateTime.format(new Date(date)),esc(user)]),"No hay kárdex pendientes con estos filtros."));
+  }
+  if(!rows.length)return metrics+'<p class="empty">No hay kárdex pendientes con estos filtros.</p>';
+  return metrics+panel("Evolución diaria de pendientes",writingBars(rows,row=>Notarial.day(row.date),true))
+    +'<div class="detail-grid">'+panel("Servicios con mayor pendiente",writingBars(rows,row=>row.ticket.service))
+    +panel("Usuarios con mayor pendiente",writingBars(rows,row=>row.user))+'</div>'
+    +panel("Pendientes por registro",writingBars(rows,row=>row.ticket.record||"Sin registro"));
+}
+function writingBars(rows,key,chronological=false){
+  const counts=new Map();
+  for(const row of rows){
+    const label=key(row);
+    counts.set(label,(counts.get(label)||0)+1);
+  }
+  const sorted=Array.from(counts).sort(([name,a],[other,b])=>chronological?name.localeCompare(other):b-a||name.localeCompare(other,"es"));
+  const max=sorted.reduce((largest,[,count])=>Math.max(largest,count),1);
+  return '<ul class="writing-bars">'+sorted.map(([label,count])=>'<li><span>'+esc(label)+'</span>'
+    +'<meter aria-hidden="true" min="0" max="'+max+'" value="'+count+'"></meter><strong>'+count+'</strong></li>').join("")+'</ul>';
+}
 function reports(view) {
   if(view==="qr"&&!roleIn("caja"))return qrReport();
+  if(view==="pendientes-escriturar"&&canReviewLegal())return writingReport();
   return heading("Reportes","Consulta las operaciones registradas y exporta los resultados.",
     btn("Exportar CSV","export","","download","primary"))
-    +(!roleIn("caja")?tabs("reportes",[["operativo","Operativo"],["qr","Documentos Digitales QR"]],"operativo"):"")
+    +reportNav("operativo")
     +panel("Ticket vs comprobante",filterBar("Buscar ticket, kardex o cliente",
       field("Desde",'<input type="date" data-filter="from">')+field("Hasta",'<input type="date" data-filter="to">')
       +field("Área",'<select data-filter="area">'+selectOptions([["","Todas"],["Legal","Legal"],["Operaciones","Operaciones"]],"")+'</select>')))
@@ -483,7 +553,7 @@ const implementedOptions={
   "Mantenimiento":["Usuarios","Servicios","Logs","Conceptos","Registros por notaria"],
   "Registros Publicos":["Despacho registral pendientes","Despacho registral solicitudes","Reporte RR. PP."],
   "Visita Notarial":["Reporte Cronologico","Reporte Alfabetico","Cartas notariales","Libros","Viajes","Poderes"],
-  "Reportes":["Servicio Resumen","Ticket vs Comprobante","Documentos Digitales QR"],
+  "Reportes":["Servicio Resumen","Ticket vs Comprobante","Pendientes escriturar","Documentos Digitales QR"],
   "Administración":["Clientes"],
   "Alertas":["Alertas Notariales","Ingresar Alertas"],
   "Gestion":["Concluidas","Por Servicio","Saldo Recibo","Reporte Produccion"],
@@ -512,6 +582,7 @@ let reportSelection=[];
 let route;
 function filtered() {
   const value = name => $('[data-filter="'+name+'"]')?.value || "";
+  if(route.module==="reportes"&&route.view==="pendientes-escriturar"&&canReviewLegal())return writingResults(value);
   const query=normalize(value("query"));
   const contains=ticket=>normalize([ticketCode(ticket.groupId??ticket.id),caseCode(ticket),ticket.client,ticket.service,ticket.instrument,ticket.reference,...payments(ticket).map(p=>p.receipt)].join(" ")).includes(query);
   const base=db.tickets.filter(contains);
@@ -530,19 +601,19 @@ function filtered() {
     case "caja": {
       const groupIds=new Set();
       const rows=[];
-      for(const t of base){
+      for(const t of byPeriod()){
         if(t.groupSize>1){
           if(groupIds.has(t.groupId))continue;
           groupIds.add(t.groupId);
           const items=operationGroup(db,t.groupId);
           const pending=items.filter(ticket=>!paid(ticket));
           if(pending.length)rows.push([groupRef(t.groupId),esc(t.client)+'<small>'+pending.length+' de '+items.length+
-            ' trámites con saldo</small>',soles(pending.reduce((sum,ticket)=>sum+due(ticket),0)),btn("Cobrar","payGroup",t.groupId,"cash")]);
+            ' trámites con saldo</small>',dateText(t.created),soles(pending.reduce((sum,ticket)=>sum+due(ticket),0)),btn("Cobrar","payGroup",t.groupId,"cash")]);
         }else if(!paid(t)){
-          rows.push([detailRef(t),esc(t.client)+'<small>'+esc(t.service)+'</small>',soles(due(t)),btn("Cobrar","pay",t.id,"cash")]);
+          rows.push([detailRef(t),esc(t.client)+'<small>'+esc(t.service)+'</small>',dateText(t.created),soles(due(t)),btn("Cobrar","pay",t.id,"cash")]);
         }
       }
-      return table(["Referencia","Cliente y servicio","Saldo","Acción"],rows,"No hay pagos pendientes con estos filtros.");
+      return table(["Referencia","Cliente y servicio","Fecha de ingreso","Saldo","Acción"],rows,"No hay pagos pendientes con estos filtros.");
     }
     case "cobranzas": {
       const sums=new Map();
@@ -923,7 +994,7 @@ function qrReport(){
       statusBadge(active?"En línea":"Inactivo",active?"good":"neutral"),pub.visits,link("Abrir ficha","documentos/"+doc.id,"eye")];
   });
   return heading("Documentos Digitales QR","Audita publicaciones y consultas de verificación por versión.",btn("Actualizar","refresh","","clock"))
-    +tabs("reportes",[["operativo","Operativo"],["qr","Documentos Digitales QR"]],"qr")
+    +reportNav("qr")
     +'<div class="metrics">'+metric("Versiones aprobadas",db.documents.filter(d=>d.state==="Aprobado").length,"receipt")
     +metric("Enlaces en línea",all.filter(r=>r.active).length,"check")
     +metric("Enlaces inactivos",all.filter(r=>!r.active).length,"clock")
@@ -1161,6 +1232,17 @@ document.addEventListener("click",event=>{
       case "alertResolve":resolveAlert(arg);break;
       case "cashOpen":opening();break;
       case "cashClose":closeCash();break;
+      case "writingMode":
+        action.parentElement.querySelectorAll("button").forEach(button=>button.setAttribute("aria-pressed",String(button===action)));
+        updateResults();
+        break;
+      case "writingReset":
+        action.parentElement.querySelectorAll("[data-filter]").forEach(control=>{
+          if(control.tagName==="SELECT")control.selectedIndex=0;
+          else control.value=control.defaultValue;
+        });
+        updateResults();
+        break;
       case "pay":payTicket(arg);break;
       case "payGroup":payGroup(arg);break;
       case "void":{
@@ -1180,6 +1262,16 @@ document.addEventListener("click",event=>{
         break;
       }
       case "advance":case "participant":case "notes":case "return":updateTicket(action.dataset.action,arg);break;
+      case "legalNote":
+        modal("Nueva nota legal",field("Tipo",select("type",Notarial.legalNoteTypes.map(type=>[type,type])),true)
+          +field("Detalle",'<textarea name="detail" rows="5" required maxlength="2000"></textarea>',true),
+          async data=>{await perform("legalNote.create",{id:arg,type:data.get("type"),detail:data.get("detail")});},"Guardar nota");
+        break;
+      case "legalNoteDeactivate":{
+        const [id,note]=arg.split("|");
+        reasonModal("Desactivar nota legal","legalNote.deactivate",{id,note},"Desactivar nota");
+        break;
+      }
       case "participantRemove":{
         const [id,participant]=arg.split("|");
         modal("Retirar participante",'<p class="notice field full">Se registrará el retiro en el historial.</p>',

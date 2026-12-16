@@ -1,6 +1,6 @@
 # Portal Notarial Torres Zevallos
 
-**v0.6 · Piloto para una sede notarial**
+**v0.7 · Piloto para una sede notarial**
 
 Portal web para gestionar trámites, expedientes, cobros y documentos en una sola sede. Usa un servidor Node.js, una base SQLite persistente y perfiles de acceso por función. La instalación local comienza con una base vacía y una cuenta administradora creada por el operador.
 
@@ -25,13 +25,13 @@ Si ya tienes una instalación, respalda la base antes de actualizar. Después de
 
 | Módulo | Flujo disponible |
 | --- | --- |
-| Operaciones y Legal | Tickets con varios servicios y trámites, liquidación por conceptos, kardex, datos de escritura, índices, revisión y cierre. |
+| Operaciones y Legal | Tickets con varios servicios y trámites, liquidación por conceptos, kárdex, notas internas y urgentes, datos de escritura, índices, revisión y cierre. |
 | Caja y Cobranzas | Apertura, órdenes y cobro de varios trámites del mismo ticket con saldo y pago parcial por concepto. Comprobantes internos, anulaciones, egresos y arqueo por forma de pago. |
 | Documentos y QR | Borradores, aprobación interna, versiones, huella SHA-256, publicación de enlaces de verificación, revocación e historial de consultas web. |
 | Registros Públicos y Visita Notarial | Seguimiento manual de despachos y asientos internos de cartas, libros, viajes y poderes. |
 | Clientes, Alertas y Gestión | Directorio de personas naturales y jurídicas, búsqueda local por documento, alertas con vencimiento, producción y saldos. |
 | CNL y UIF / RO | Prevalidación de kardex, registro manual del resultado externo, lotes por periodo y umbral en USD y CSV de revisión interna. |
-| Reportes, Mantenimiento y Auditoría | Cruce de tickets y comprobantes, exportación CSV, servicios, tarifas, conceptos, series de instrumento por registro, usuarios y bitácora de cambios. |
+| Reportes, Mantenimiento y Auditoría | Pendientes de escriturar, cruce de tickets y comprobantes, exportación CSV de reportes operativos, servicios, tarifas, conceptos, series de instrumento, usuarios y auditoría. |
 
 ## Verificar un documento por QR
 
@@ -48,6 +48,10 @@ En modo local, el código apunta a la computadora que aloja el servidor. Para ve
 3. Registra el pago con la forma de pago y, si corresponde, la referencia bancaria. Se abre un comprobante interno con el desglose por trámite. Los saldos quedan disponibles para el próximo cobro.
 
 La anulación revierte el comprobante completo dentro de la caja de origen abierta. En el arqueo se cuenta una vez y se suma el total cobrado. Consulta el contraste con LEGASYS y el bloqueo de **Pases a escriturar** en [LEEME.md](LEEME.md).
+
+## Consultar pendientes de escriturar
+
+En **Reportes → Pendientes de escriturar**, filtra por fecha de guardado, usuario, servicio o kárdex. **Datos** lista los expedientes con minuta interna o parte de trabajo vigente, abiertos y sin instrumento. **Gráficos** muestra la evolución diaria y los totales por servicio, usuario y registro. Puedes abrir el expediente desde su número de kárdex.
 
 ## Operación y respaldo
 

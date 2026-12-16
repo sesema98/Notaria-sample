@@ -1,6 +1,6 @@
 {
   "name": "portal-notarial-torres-zevallos",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "description": "Portal notarial de una sede con persistencia SQLite",
   "engines": {

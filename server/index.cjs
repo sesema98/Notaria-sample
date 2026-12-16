@@ -36,6 +36,9 @@ function project(full,row,user){
   const scoped=structuredClone(full);
   const area={operaciones:"Operaciones",legal:"Legal"}[user.role];
   if(area)scoped.tickets=scoped.tickets.filter(t=>t.area===area);
+  if(!domain.legalRoles.includes(user.role)){
+    scoped.tickets.forEach(t=>{delete t.legalNotes;});
+  }
   const ids=new Set(scoped.tickets.map(t=>t.id));
   scoped.alerts=(scoped.alerts || []).filter(alert=>ids.has(alert.ticketId));
   scoped.uifBatches=privileged(user.role)?(scoped.uifBatches||[]):[];

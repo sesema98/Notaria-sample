@@ -8,6 +8,8 @@
   const caseRoles = [...all, "operaciones", "legal"];
   const cashRoles = [...all, "caja"];
   const archiveRoles = [...all, "legal", "archivo"];
+  const legalRoles = [...all, "legal"];
+  const legalNoteTypes = ["Nota interna", "Urgente"];
   const byId = (items, id) => items.find(item => String(item.id) === String(id));
   const fail = message => { throw new Error(message); };
   const get = (items, id, name) => byId(items, id) || fail("No se encontró " + name + ".");
@@ -146,6 +148,19 @@
   function day(value) {
     return new Intl.DateTimeFormat("en-CA",{timeZone:"America/Lima",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(value));
   }
+  function pendingWriting(state) {
+    const latest=new Map();
+    for(const doc of state.documents){
+      if(!["Minuta interna","Parte de trabajo"].includes(doc.kind)||!["Borrador","Aprobado"].includes(doc.state))continue;
+      const date=doc.savedAt??doc.created;
+      const current=latest.get(doc.ticketId);
+      if(!current||date>current.date)latest.set(doc.ticketId,{date,user:doc.savedBy??doc.user});
+    }
+    return state.tickets
+      .filter(ticket=>ticket.area==="Legal"&&ticket.stage!==4&&!ticket.instrument&&latest.has(ticket.id))
+      .map(ticket=>({ticket,...latest.get(ticket.id)}))
+      .sort((a,b)=>b.date.localeCompare(a.date)||b.ticket.id-a.ticket.id);
+  }
   function cnlStatus(t) {
     return t.cnl?.validation || "Pendiente";
   }
@@ -263,6 +278,27 @@
         if(t.stage===4) fail("El trámite está concluido.");
         t.notes=text(payload.notes,"las notas",500,true);
         log(t,"Notas actualizadas");
+        break;
+      }
+      case "legalNote.create":
+      case "legalNote.deactivate": {
+        const t=ticket(legalRoles);
+        if(t.area!=="Legal"||t.stage===4)fail("Las notas se pueden registrar o desactivar en un kárdex abierto.");
+        if(command==="legalNote.create"){
+          const type=choice(payload.type,legalNoteTypes,"el tipo de nota");
+          const detail=text(payload.detail,"el detalle",2000);
+          save(t.legalNotes??=[],{id,type,detail,user,date:now});
+          log(t,"Nota legal registrada");
+          result={id};
+        }else{
+          const note=get(t.legalNotes||[],payload.note,"la nota legal");
+          if(note.deactivated)fail("La nota ya está desactivada.");
+          if(note.user!==user&&!all.includes(role))fail("Solo el autor o un perfil supervisor puede desactivar la nota.");
+          const reason=text(payload.reason,"el motivo",150);
+          Object.assign(note,{deactivated:now,deactivatedBy:user,reason});
+          log(t,"Nota legal desactivada");
+          result={id:note.id};
+        }
         break;
       }
       case "ticket.advance": {
@@ -475,8 +511,8 @@
         const d=get(state.documents,payload.id,"el documento");
         const t=scope(get(state.tickets,d.ticketId,"el trámite"),role,[...caseRoles,"archivo"]);
         if(d.state!=="Borrador"||t.stage===4)fail("Solo se puede editar un borrador de un trámite abierto.");
-        d.title=text(payload.title,"el título",120);
-        d.body=text(payload.body,"el contenido",10000);
+        const title=text(payload.title,"el título",120),body=text(payload.body,"el contenido",10000);
+        Object.assign(d,{title,body,savedAt:now,savedBy:user});
         log(t,"Borrador documental editado");
         break;
       }
@@ -696,7 +732,7 @@
     state.audit.unshift({id,date:now,user,role,command,resource:String(result.id ?? result.receipt ?? payload.id ?? "")});
     return result;
   }
-  const api={initial,act,byId,payments,received,balance,chargeBalances,operationGroup,receiptGroups,cashTotal,cashSummary,activePublication,records,serviceRecord,cnlStatus,day,conceptTypes,tariffConcepts,registerRule,clientDocument,personTypes,documentTypes,stages,methods,roles};
+  const api={initial,act,byId,payments,received,balance,chargeBalances,operationGroup,receiptGroups,cashTotal,cashSummary,activePublication,pendingWriting,legalRoles,legalNoteTypes,records,serviceRecord,cnlStatus,day,conceptTypes,tariffConcepts,registerRule,clientDocument,personTypes,documentTypes,stages,methods,roles};
   if(typeof module==="object"&&module.exports)module.exports=api;
   else root.Notarial=api;
 })(globalThis);
