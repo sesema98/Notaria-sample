@@ -1,0 +1,290 @@
+[
+  {
+    "name": "Operaciones",
+    "options": [
+      "Crear Ticket",
+      "Plataforma",
+      "Reportes",
+      "Despacho Cartas",
+      "Seguimiento Carta",
+      "Reporte Estadistico",
+      "Cartas x Lotes",
+      "Registro de Firmas",
+      "Crear Ticket",
+      "Reporte Montos",
+      "Crear ticket",
+      "Plataforma"
+    ]
+  },
+  {
+    "name": "Legal",
+    "options": [
+      "Crear Ticket",
+      "Plataforma",
+      "Consultas",
+      "Reportes RR.PP",
+      "Despacho Registral",
+      "Pre-Despacho",
+      "Envio Despacho",
+      "Programacion",
+      "Produccion",
+      "Produccion VIP",
+      "Produccion Simple",
+      "Firmas Concluidas",
+      "Reporte Envio RR.PP",
+      "Produccion Kardex",
+      "Movimiento Kardex",
+      "Kardex Inscritos",
+      "Pre-Despacho Nota",
+      "Rep. Mov. Kardex",
+      "Pendientes Firmas",
+      "Seguimiento Sunarp",
+      "Crear ticket",
+      "Plataforma",
+      "Consulta"
+    ]
+  },
+  {
+    "name": "Multiple",
+    "options": [
+      "Crear Ticket"
+    ]
+  },
+  {
+    "name": "Visita Notarial",
+    "options": [
+      "Cronologico",
+      "Expediente",
+      "Alfabetico",
+      "Cartas Notariales",
+      "Libros",
+      "Viajes",
+      "Poderes",
+      "Reporte Cronologico",
+      "Reporte Alfabetico",
+      "Cartas notariales",
+      "Libros",
+      "Viajes",
+      "Poderes"
+    ]
+  },
+  {
+    "name": "Gestion",
+    "options": [
+      "Concluidas",
+      "Por Servicio",
+      "Despachar RR.PP.",
+      "Despacho Notarial",
+      "Saldo Recibo",
+      "Rep. Estadistico II",
+      "Rep. Estadistico III",
+      "Generar PLE",
+      "Rep. Estadistico III",
+      "Comparativo Caja",
+      "Rep. Produccion I",
+      "Resu. Comprobantes",
+      "Devoluciones RR.PP.",
+      "Por Inscritos RR.PP.",
+      "Financiero Web",
+      "Registra Firmas",
+      "Movimiento Notarial",
+      "Caja x Asesor",
+      "SISCONT",
+      "Estadistico por servicio",
+      "Reporte Produccion"
+    ]
+  },
+  {
+    "name": "Caja",
+    "options": [
+      "Caja",
+      "Trans. Generales",
+      "Movi. Caja Anulados",
+      "Pendientes de Pago",
+      "Trans. Créditos",
+      "Ingreso x Pago",
+      "Cierre x Pago",
+      "Cierre x Documento",
+      "Cierre x Concepto",
+      "Cierre x Forma Pago",
+      "Cierre Terceros",
+      "Detalle Forma Pago",
+      "Resumen Notariales",
+      "Resumen Registrales",
+      "Resumen Terceros",
+      "Detalle Caja",
+      "Registro de Ventas",
+      "Reporte Caja",
+      "Registro de Cheques",
+      "Egresos",
+      "Tipo de Cambio",
+      "Cambiar Numero",
+      "Detalle de Cierre",
+      "Trans. Orden",
+      "Trans. Nota Credito",
+      "Cobrar",
+      "Apertura caja",
+      "Pendientes de pago",
+      "Trans. generales",
+      "Mov. caja anulados",
+      "Trans. notas de credito",
+      "Egresos",
+      "Cuadre resumen caja",
+      "Cierre x forma de pago",
+      "Cierre x documento",
+      "Cierre x concepto",
+      "Registro de ventas"
+    ]
+  },
+  {
+    "name": "Cobranzas",
+    "options": [
+      "Trans. Generales",
+      "Ordenes de Legal",
+      "Estado de Cuenta",
+      "Cobranza de Creditos",
+      "Cobranza Libre",
+      "Lista de Cobranzas",
+      "Lista Parte Diario",
+      "Depositos Bancos",
+      "Resumen Notariales",
+      "Resumen Registrales",
+      "Resumen Terceros",
+      "Pendientes de Cobro",
+      "Envio Cobranza",
+      "Planilla Cobranza",
+      "Reporte Planilla",
+      "Planilla Cobranza",
+      "Reporte Planilla",
+      "Ordenes Simples",
+      "Ordenes de Operaciones",
+      "Ordenes Simple",
+      "PeruNotarial",
+      "Cobranza libre",
+      "Convertir ordenes a comprobante",
+      "Reporte cobranza",
+      "Estado de cuenta"
+    ]
+  },
+  {
+    "name": "Administración",
+    "options": [
+      "Clientes",
+      "Descargar Backup",
+      "Actualizar BD",
+      "Dinamico",
+      "Tarifario",
+      "Usuarios"
+    ]
+  },
+  {
+    "name": "PDT",
+    "options": [
+      "PDT Libros 3520",
+      "PDT",
+      "SPOT"
+    ]
+  },
+  {
+    "name": "UIF",
+    "options": [
+      "UIF",
+      "IAOC",
+      "SOSPECHOSOS",
+      "UIF Umbral",
+      "Reporte UIF"
+    ]
+  },
+  {
+    "name": "Alertas",
+    "options": [
+      "Alertas Notariales",
+      "Ingresar Alertas"
+    ]
+  },
+  {
+    "name": "PLE",
+    "options": [
+      "Generar PLE"
+    ]
+  },
+  {
+    "name": "Registros Publicos",
+    "options": [
+      "Estado Titulos",
+      "Devolución RRPP",
+      "Plataforma RRPP",
+      "Tutorial RRPP",
+      "Despacho registral pendientes",
+      "Despacho registral solicitudes",
+      "Reporte RR. PP."
+    ]
+  },
+  {
+    "name": "CNL",
+    "options": [
+      "Integrador CNL",
+      "Integrador Masivo CNL",
+      "Reporte CNL"
+    ]
+  },
+  {
+    "name": "Mantenimiento",
+    "options": [
+      "Backup",
+      "Menu",
+      "Funciones",
+      "Usuarios",
+      "Conceptos",
+      "Plantillas",
+      "Registros por notaria",
+      "Notarias",
+      "Grupos",
+      "Alias (variables)",
+      "Dinamico",
+      "Servicios",
+      "Tipo de participante",
+      "Cuentas bancarias",
+      "Series y comprobantes",
+      "Insertos",
+      "Conceptos minutario",
+      "Posicion QR",
+      "Logs",
+      "Configuracion server",
+      "Actualizar bd",
+      "Caja contingencia"
+    ]
+  },
+  {
+    "name": "Bot",
+    "options": [
+      "Consultas Infonot",
+      "Consultas Reniec",
+      "Reporte Prico",
+      "Consultas de Solicitud RR.PP",
+      "Consulta Minuta IA",
+      "Seguimiento Sunarp"
+    ]
+  },
+  {
+    "name": "Reportes",
+    "options": [
+      "Estadistico por servicios",
+      "Producción por Asesor Legal",
+      "Servicio Resumen",
+      "Ingresos Comparativos Anuales",
+      "Kardex Escriturados con Pendiente",
+      "Control y Producción Legal",
+      "Ticket vs Comprobante",
+      "Total x Sección",
+      "Clientes Top",
+      "Escrituras por usuario",
+      "Pendientes escriturar",
+      "Documentos Digitales QR"
+    ]
+  },
+  {
+    "name": "RO / UIF",
+    "options": []
+  }
+]

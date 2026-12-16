@@ -1,0 +1,9 @@
+/Portal Notarial.html
+/data/
+/node_modules/
+*.sqlite
+*.sqlite-*
+.env
+.env.*
+.DS_Store
+__pycache__/
