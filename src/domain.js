@@ -31,10 +31,21 @@
   function payments(t) { return [...(t.previousPayments || []), ...(t.payment ? [t.payment] : [])]; }
   function received(t) { return payments(t).reduce((sum, p) => sum + (p.voided ? 0 : p.amount), 0); }
   function balance(t) { return t.price - received(t); }
+  function cashSummary(state,session) {
+    const totals=Object.fromEntries(methods.map(method=>[method,0]));
+    let voided=0, count=0;
+    for(const ticket of state.tickets) {
+      for(const payment of payments(ticket)) {
+        if(payment.session!==session)continue;
+        if(payment.voided)voided+=payment.amount;
+        else{totals[payment.method]+=payment.amount;count++;}
+      }
+    }
+    const expenses=state.expenses.reduce((sum,e)=>sum+(e.session===session&&!e.voided?e.amount:0),0);
+    return {totals,voided,count,expenses,netCash:totals.Efectivo-expenses};
+  }
   function cashTotal(state) {
-    return state.tickets.flatMap(payments).reduce((sum, p) => sum +
-      (p.session === state.cash?.id && p.method === "Efectivo" && !p.voided ? p.amount : 0), 0)
-      -state.expenses.reduce((sum, e) => sum+(e.session === state.cash?.id && !e.voided ? e.amount : 0),0);
+    return state.cash?cashSummary(state,state.cash.id).netCash:0;
   }
   const initialServices = [
     ["Certificación de firmas","Operaciones",4000],["Legalización de fotocopias","Operaciones",1500],
@@ -50,6 +61,13 @@
     allowed(role,permitted);
     if (role==="operaciones" && ticket.area!=="Operaciones" || role==="legal" && ticket.area!=="Legal") fail("El expediente pertenece a otra área.");
     return ticket;
+  }
+  function activePublication(doc) {
+    return (doc.publications||[]).find(p=>!p.revoked);
+  }
+  function endPublication(doc,now,user,reason) {
+    const current=activePublication(doc);
+    if(current)Object.assign(current,{revoked:now,revokedBy:user,reason});
   }
   function act(state, command, payload, actor, meta) {
     const {role,user}=actor;
@@ -132,10 +150,11 @@
         allowed(role,cashRoles);
         if(!state.cash) fail("La caja ya está cerrada.");
         const count=money(payload.count,"arqueo",true);
-        const total=cashTotal(state);
+        const summary=cashSummary(state,state.cash.id);
+        const total=summary.netCash;
         const difference=count-state.cash.fund-total;
         const note=text(payload.note,"la justificación del descuadre",200,difference===0);
-        save(state.closures,{...state.cash,closed:now,closedBy:user,cashTotal:total,count,note});
+        save(state.closures,{...state.cash,closed:now,closedBy:user,cashTotal:total,summary,count,note});
         state.cash=null;
         break;
       }
@@ -159,8 +178,8 @@
         const receipt="R001-"+String(state.nextReceipt++).padStart(6,"0");
         if(t.payment)(t.previousPayments ||= []).push(t.payment);
         t.payment={receipt,method,date:now,amount,session:state.cash.id,orderId:order?.id ?? null,reference:ref,user};
-        if(order)Object.assign(order,{state:"Emitida",receipt});
-        else if(!balance(t)) for(const o of state.orders) if(o.ticketId===t.id&&o.state==="Pendiente") Object.assign(o,{state:"Pagada en Caja",receipt});
+        if(order)Object.assign(order,{state:"Emitida",receipt,amount});
+        else if(!balance(t)) for(const o of state.orders) if(o.ticketId===t.id&&o.state==="Pendiente") Object.assign(o,{state:"Pagada en Caja",receipt,amount});
         log(t,"Cobro registrado · "+receipt);
         result={receipt};
         break;
@@ -235,14 +254,37 @@
         if(command==="document.approve"){
           if(d.state!=="Borrador" || t.stage<2 || t.stage===4) fail("El expediente debe estar en revisión o firma y el documento en borrador.");
           const previous=state.documents.find(item=>item.ticketId===d.ticketId&&item.kind===d.kind&&item.state==="Aprobado");
-          if(previous) Object.assign(previous,{state:"Sustituido",withdrawn:now});
+          if(previous){
+            Object.assign(previous,{state:"Sustituido",withdrawn:now});
+            endPublication(previous,now,user,"Versión sustituida");
+          }
           const fingerprint=digest(JSON.stringify([d.id,d.ticketId,d.kind,d.title,d.body,d.version,now,user]));
           Object.assign(d,{state:"Aprobado",approved:now,approvedBy:user,fingerprint});
         }else{
           if(!["Borrador","Aprobado"].includes(d.state) || t.stage===4) fail("El documento no admite retiro en su estado actual.");
           Object.assign(d,{state:"Retirado",withdrawn:now,reason:text(payload.reason,"el motivo",180)});
+          endPublication(d,now,user,"Documento retirado");
         }
         log(t,"Documento "+d.state.toLowerCase()+" · "+d.kind+" v"+d.version);
+        break;
+      }
+      case "document.publish":
+      case "document.unpublish": {
+        allowed(role,all);
+        const d=get(state.documents,payload.id,"el documento");
+        const t=get(state.tickets,d.ticketId,"el trámite");
+        if(command==="document.publish"){
+          if(d.state!=="Aprobado"||!d.fingerprint)fail("Solo se puede publicar una versión aprobada con huella.");
+          if(activePublication(d))fail("El documento ya tiene una publicación activa.");
+          const token=id.replaceAll("-","");
+          (d.publications ||= []).push({token,published:now,publishedBy:user});
+          log(t,"Verificación QR habilitada · "+d.kind+" v"+d.version);
+        }else{
+          if(!activePublication(d))fail("La publicación ya está revocada.");
+          endPublication(d,now,user,text(payload.reason,"el motivo",160));
+          log(t,"Verificación QR revocada · "+d.kind+" v"+d.version);
+        }
+        result={id:d.id};
         break;
       }
       case "registry.create": {
@@ -319,7 +361,7 @@
     state.audit.unshift({id,date:now,user,role,command,resource:String(result.id ?? result.receipt ?? payload.id ?? "")});
     return result;
   }
-  const api={initial,act,byId,payments,received,balance,cashTotal,stages,methods,roles};
+  const api={initial,act,byId,payments,received,balance,cashTotal,cashSummary,activePublication,stages,methods,roles};
   if(typeof module==="object"&&module.exports)module.exports=api;
   else root.Notarial=api;
 })(globalThis);

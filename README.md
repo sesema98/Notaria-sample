@@ -1,12 +1,13 @@
 # Notaria-sample
 
-Portal Notarial Torres Zevallos. Aplicación piloto para una sede con gestión de trámites, Caja, Cobranzas, documentos, alertas y registros internos.
+Portal Notarial Torres Zevallos. Aplicación piloto para una sede con gestión de trámites, Caja, Cobranzas, documentos con verificación QR, alertas y registros internos.
 
 ## Inicio local
 
 Con Node.js 24 o posterior y Python 3:
 
 ```sh
+npm ci
 npm run build
 npm run init -- admin
 npm start

@@ -6,6 +6,7 @@ const {randomBytes,randomUUID,createHash} = require("node:crypto");
 const domain = require("../src/domain.js");
 const {storage,validUser,matches,addUser} = require("./storage.cjs");
 const db=storage();
+const verification=require("./verification.cjs").publicRoutes(db,()=>JSON.parse(stateRow().state));
 const root=join(__dirname,"..");
 const artifact=join(root,"Portal Notarial.html");
 if(!existsSync(artifact))throw new Error("Falta el HTML. Ejecuta python3 build.py.");
@@ -49,12 +50,13 @@ function project(full,row,user){
     if(user.role==="caja")scoped.tickets.forEach(t=>{t.history=[];});
   }
   scoped.documents=user.role==="caja"?[]:scoped.documents.filter(d=>ids.has(d.ticketId));
+  verification.metadata(scoped.documents);
   if(!["administrador","notario","legal","archivo"].includes(user.role)){
     scoped.registry=[];scoped.visits=[];
   }
   if(!privileged(user.role))scoped.audit=[];
   if(user.role==="administrador")scoped.users=db.prepare("SELECT user,role,active FROM users ORDER BY user").all();
-  return {state:scoped,revision:row.revision,account:{user:user.user,role:user.role}};
+  return {state:scoped,revision:row.revision,account:{user:user.user,role:user.role},publicOrigin:verification.origin};
 }
 function current(user){const row=stateRow();return project(JSON.parse(row.state),row,user);}
 function jsonBody(req){
@@ -72,13 +74,13 @@ function jsonBody(req){
 function command(user,data){
   const {command,payload={},revision}=data;
   if(!payload || typeof payload!=="object" || Array.isArray(payload))throw new Error("Datos de operación inválidos.");
+  let result;
   db.exec("BEGIN IMMEDIATE");
   try{
     const row=stateRow();
     if(revision!==row.revision){db.exec("ROLLBACK");return null;}
     const state=JSON.parse(row.state);
     const now=new Date().toISOString(),id=randomUUID();
-    let result;
     if(["user.add","user.toggle"].includes(command)){
       if(user.role!=="administrador")throw new Error("Solo Administración gestiona usuarios.");
       const target=payload.user;
@@ -98,8 +100,8 @@ function command(user,data){
     }
     db.prepare("UPDATE office SET state=?,revision=revision+1 WHERE id=1").run(JSON.stringify(state));
     db.exec("COMMIT");
-    return {...current(user),result};
   }catch(e){db.exec("ROLLBACK");throw e;}
+  return {...current(user),result};
 }
 const attempts=new Map();
 function limited(req){
@@ -114,6 +116,7 @@ function limited(req){
 }
 async function handle(req,res){
   const pathname=new URL(req.url,"http://localhost").pathname;
+  if(await verification.serve(req,res,pathname))return;
   if(req.method==="GET" && pathname==="/"){
     res.writeHead(200,{"Content-Type":"text/html; charset=utf-8",...noCache,"X-Frame-Options":"DENY",
       "Content-Security-Policy":"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"});

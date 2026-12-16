@@ -34,7 +34,7 @@ const dateText = date => new Intl.DateTimeFormat("es-PE", {day:"2-digit",month:"
 const now = () => new Date().toISOString();
 const today = () => new Intl.DateTimeFormat("en-CA", {timeZone:"America/Lima",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
 const {stages,balance,payments,received,cashTotal}=Notarial;
-let account=null,revision=0,db=Notarial.initial();
+let account=null,revision=0,publicOrigin=null,db=Notarial.initial();
 let busy=false;
 const roleIn=(...roles)=>roles.includes(account?.role);
 const canCash=()=>roleIn("administrador","notario","caja");
@@ -59,7 +59,7 @@ async function api(path, data) {
   return reply;
 }
 function sync(reply) {
-  db=reply.state;revision=reply.revision;account=reply.account;
+  db=reply.state;revision=reply.revision;account=reply.account;publicOrigin=reply.publicOrigin;
 }
 async function perform(command,payload={}){
   const reply=await api("command",{command,payload,revision});
@@ -161,16 +161,34 @@ function ticketDetail(ticket) {
 }
 function cash(view) {
   if(view?.startsWith("R001-"))return receiptView(view);
+  if(view?.startsWith("cierre-"))return closureView(view.slice(7));
   const status=db.cash ? "Caja abierta" : "Caja cerrada";
   const controls=db.cash ? btn("Registrar egreso","expense","","cash")+btn("Cerrar caja","cashClose","","cash") : btn("Abrir caja","cashOpen","","cash","primary");
   const body = view==="movimientos" ? movementTable()+'<h3>Egresos</h3>'+table(["Fecha","Concepto","Importe"],db.expenses.map(e=>[dateText(e.date),esc(e.reason),soles(e.amount)]))
-    : view==="cierres" ? table(["Fecha","Fondo inicial","Ingresos en efectivo","Efectivo esperado","Efectivo contado","Diferencia"],db.closures.map(c=>[dateText(c.closed),soles(c.fund),soles(c.cashTotal),soles(c.fund+c.cashTotal),soles(c.count),soles(c.count-c.fund-c.cashTotal)]))
+    : view==="cierres" ? table(["Fecha","Fondo inicial","Efectivo neto","Efectivo esperado","Efectivo contado","Diferencia",""],db.closures.map(c=>[dateText(c.closed),soles(c.fund),soles(c.cashTotal),soles(c.fund+c.cashTotal),soles(c.count),soles(c.count-c.fund-c.cashTotal),link("Ver cierre","caja/cierre-"+c.id,"eye")]))
     : filterBar("Buscar ticket, kardex, cliente o servicio");
   return heading("Caja","Apertura, cobros, movimientos y arqueo de la sesión.",controls)
     +'<div class="notice"><strong>'+status+'</strong>'+(db.cash ? ' · Fondo inicial '+soles(db.cash.fund) : '')+'</div>'
     +tabs("caja",[["pendientes","Pendientes de pago"],["movimientos","Movimientos"],["cierres","Cierres"]],view)
     +panel(view==="movimientos"?"Movimientos de Caja":view==="cierres"?"Cierres de Caja":"Pendientes de pago",body);
 }
+function closureView(id) {
+  const c=byId(db.closures,id);
+  if(!c)return heading("Cierre no encontrado","Selecciona un cierre de Caja.",link("Volver","caja/cierres","back"));
+  const summary=c.summary||Notarial.cashSummary(db,c.id);
+  const expected=c.fund+c.cashTotal, difference=c.count-expected;
+  const detail=table(["Concepto","Importe"],[
+    ["Fondo inicial",soles(c.fund)],["Cobros vigentes en efectivo",soles(summary.totals.Efectivo)],
+    ["Egresos en efectivo",soles(summary.expenses)],["Efectivo esperado",soles(expected)],["Efectivo contado",soles(c.count)],
+    ["Diferencia",soles(difference)],["Comprobantes anulados",soles(summary.voided)]
+  ]);
+  return heading("Cierre de Caja",dateText(c.closed)+" · Cerrado por "+esc(c.closedBy),link("Volver a cierres","caja/cierres","back"))
+    +'<div class="detail-grid">'+panel("Arqueo",detail+(c.note?'<p class="notice">Justificación: '+esc(c.note)+'</p>':""))
+    +panel("Cierre por forma de pago",table(["Forma","Cobros vigentes"],Object.entries(summary.totals).map(([k,v])=>[esc(k),soles(v)]))
+      +'<p>Comprobantes vigentes: '+summary.count+'</p>')+'</div>'
+    +panel("Comprobantes de la sesión",movementTable(c.id),'<div class="actions">'+btn("Exportar cierre","exportClosure",c.id,"download")+btn("Imprimir cierre","print","","receipt")+'</div>');
+}
+
 function receiptView(number) {
   const ticket=db.tickets.find(t=>payments(t).some(p=>p.receipt===number));
   if(!ticket)return heading("Comprobante interno no encontrado","Comprueba la numeración en Movimientos de Caja.",link("Movimientos","caja/movimientos","back"));
@@ -182,8 +200,8 @@ function receiptView(number) {
       +(payment.reference?'<p>Referencia de pago: '+esc(payment.reference)+'</p>':"")
       +(payment.voided?'<p>Motivo de anulación: '+esc(payment.reason)+'</p>':""),btn("Imprimir ficha","print","","receipt"));
 }
-function movementTable() {
-  return table(["Comprobante","Ticket","Forma de pago","Importe","Estado","Acción"],db.tickets.flatMap(ticket => payments(ticket).map(payment => [
+function movementTable(sessionId=null) {
+  return table(["Comprobante","Ticket","Forma de pago","Importe","Estado","Acción"],db.tickets.flatMap(ticket => payments(ticket).filter(payment=>!sessionId||sessionId===payment.session).map(payment => [
     '<a class="text-link" href="#caja/'+esc(payment.receipt)+'">'+esc(payment.receipt)+'</a>',detailRef(ticket),esc(payment.method),soles(payment.amount),
     payment.voided ? statusBadge("Anulado","bad") : statusBadge("Vigente","good"),
     payment.voided ? esc(payment.reason) : (payment.session===db.cash?.id&&ticket.stage<4 ? btn("Anular","void",ticket.id+"|"+payment.receipt) : "—")
@@ -202,13 +220,15 @@ function collections(view) {
     btn("Nueva orden","order","","plus","primary"))+nav
     +panel("Órdenes de cobranza",table(["Orden","Referencia","Cliente","Importe","Estado","Acción"],db.orders.map(order=>{
       const ticket=db.tickets.find(t=>t.id===order.ticketId);
-      return [orderCode(order),detailRef(ticket),esc(ticket.client),soles(due(ticket)),statusBadge(order.state,order.state==="Emitida"?"good":"neutral"),
+      return [orderCode(order),detailRef(ticket),esc(ticket.client),soles(order.amount ?? payments(ticket).find(p=>p.receipt===order.receipt)?.amount ?? due(ticket)),statusBadge(order.state,order.state==="Emitida"?"good":"neutral"),
         order.state==="Pendiente" ? btn("Convertir","convert",order.id,"receipt")+btn("Cancelar","orderCancel",order.id) : esc(order.receipt || "—")];
     })));
 }
-function reports() {
-  return heading("Reportes","Consulta los datos de esta demostración y descarga el resultado.",
+function reports(view) {
+  if(view==="qr"&&!roleIn("caja"))return qrReport();
+  return heading("Reportes","Consulta las operaciones registradas y exporta los resultados.",
     btn("Exportar CSV","export","","download","primary"))
+    +(!roleIn("caja")?tabs("reportes",[["operativo","Operativo"],["qr","Documentos Digitales QR"]],"operativo"):"")
     +panel("Ticket vs comprobante",filterBar("Buscar ticket, kardex o cliente",
       field("Desde",'<input type="date" data-filter="from">')+field("Hasta",'<input type="date" data-filter="to">')
       +field("Área",'<select data-filter="area">'+selectOptions([["","Todas"],["Legal","Legal"],["Operaciones","Operaciones"]],"")+'</select>')))
@@ -233,12 +253,12 @@ function coverage() {
 const implementedOptions={
   "Operaciones":["Crear ticket","Plataforma"],
   "Legal":["Crear ticket","Plataforma","Consulta"],
-  "Caja":["Cobrar","Apertura caja","Pendientes de pago","Trans. generales","Mov. caja anulados","Egresos","Cuadre resumen caja"],
+  "Caja":["Cobrar","Apertura caja","Pendientes de pago","Trans. generales","Mov. caja anulados","Egresos","Cuadre resumen caja","Cierre x forma de pago"],
   "Cobranzas":["Convertir ordenes a comprobante","Estado de cuenta"],
   "Mantenimiento":["Usuarios","Servicios","Logs"],
   "Registros Publicos":["Despacho registral pendientes","Despacho registral solicitudes","Reporte RR. PP."],
   "Visita Notarial":["Reporte Cronologico","Reporte Alfabetico","Cartas notariales","Libros","Viajes","Poderes"],
-  "Reportes":["Servicio Resumen","Ticket vs Comprobante"],
+  "Reportes":["Servicio Resumen","Ticket vs Comprobante","Documentos Digitales QR"],
   "Administración":["Clientes"],
   "Alertas":["Alertas Notariales","Ingresar Alertas"],
   "Gestion":["Concluidas","Por Servicio","Saldo Recibo","Reporte Produccion"]
@@ -337,7 +357,7 @@ function render() {
   const module=labels[path]&&access(path)?path:"inicio";
   const defaults={caja:"pendientes",cobranzas:"ordenes"};
   const allowed={caja:["pendientes","movimientos","cierres"],cobranzas:["ordenes","estados"]};
-  const receipt=module==="caja" && /^R001-\d+$/.test(sub||"");
+  const receipt=module==="caja" && /^(?:R001-\d+|cierre-[a-f0-9-]+)$/.test(sub||"");
   const view=allowed[module] && !allowed[module].includes(sub) && !receipt ? defaults[module] : sub;
   route={module,view};
   $("#nav").innerHTML=groups.map(([label,items])=>'<div class="nav-label">'+label+'</div>'+items.filter(([href])=>access(href)).map(([href,text,glyph])=>
@@ -502,12 +522,43 @@ function docTable(documents) {
       +(canApprove()&&t?.stage<4&&["Borrador","Aprobado"].includes(d.state)?btn("Retirar","documentWithdraw",d.id):"")+'</div>'];
   }));
 }
+function qrPublication(doc){
+  const pub=Notarial.activePublication(doc);
+  if(!pub&&(!canApprove()||doc.state!=="Aprobado")&&!(doc.publications||[]).length)return "";
+  const url=pub?(publicOrigin || window.location.origin)+"/verificar/"+pub.token:"";
+  const qr=pub?'<div class="qr-card"><img alt="Código QR para verificar esta versión" width="168" height="168" src="/codigo-qr/'+esc(pub.token)+'"><div>'
+    +'<p>'+statusBadge("En línea","good")+' · Publicado el '+dateText(pub.published)+'</p>'
+    +'<p>Consultas web registradas: '+pub.visits+'</p><a class="text-link qr-url" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">'+esc(url)+'</a>'
+    +(!publicOrigin?'<p class="muted">Modo local. Para escanear desde otra red configura el origen HTTPS de la sede.</p>':"")+'</div></div>':"";
+  const controls=canApprove()?pub?btn("Revocar enlace","documentUnpublish",doc.id):
+    doc.state==="Aprobado"?btn("Publicar enlace QR","documentPublish",doc.id,"plus","primary"):"":"";
+  const history=(doc.publications||[]).filter(entry=>entry.revoked);
+  return panel("Verificación documental",qr+(history.length?table(["Publicado","Revocado","Motivo","Consultas web"],history.map(entry=>[
+    dateText(entry.published),dateText(entry.revoked),esc(entry.reason),entry.visits
+  ])):""),controls);
+}
+function qrReport(){
+  const all=db.documents.flatMap(doc=>(doc.publications||[]).map(pub=>({doc,pub,active:!pub.revoked&&doc.state==="Aprobado"})));
+  const tableRows=all.map(({doc,pub,active})=>{
+    const ticket=byId(db.tickets,doc.ticketId);
+    return [esc(doc.kind)+' · v'+doc.version,ticket?detailRef(ticket):"—",dateText(pub.published),
+      statusBadge(active?"En línea":"Inactivo",active?"good":"neutral"),pub.visits,link("Abrir ficha","documentos/"+doc.id,"eye")];
+  });
+  return heading("Documentos Digitales QR","Audita publicaciones y consultas de verificación por versión.",btn("Actualizar","refresh","","clock"))
+    +tabs("reportes",[["operativo","Operativo"],["qr","Documentos Digitales QR"]],"qr")
+    +'<div class="metrics">'+metric("Versiones aprobadas",db.documents.filter(d=>d.state==="Aprobado").length,"receipt")
+    +metric("Enlaces en línea",all.filter(r=>r.active).length,"check")
+    +metric("Enlaces inactivos",all.filter(r=>!r.active).length,"clock")
+    +metric("Consultas web",all.reduce((total,r)=>total+r.pub.visits,0),"eye")+'</div>'
+    +panel("Historial de publicación",table(["Versión","Trámite","Publicación","Estado","Consultas",""],tableRows));
+}
+
 function documents(view){
   const d=byId(db.documents,view);
   if(d){
     const t=byId(db.tickets,d.ticketId);
     return heading(esc(d.title),esc(d.kind)+" · Versión "+d.version+" · "+esc(d.state),link("Volver","documentos","back"))
-      +panel("Contenido",'<div class="document-content"><p class="notice">Registro interno · '+esc(t?caseCode(t):"")+(d.approvedBy?' · Aprobado por '+esc(d.approvedBy):'')+'</p>'+(d.fingerprint?'<p class="notice">Huella SHA-256 de la versión aprobada<br><code style="overflow-wrap:anywhere">'+esc(d.fingerprint)+'</code></p>':'')+'<div class="document-text">'+esc(d.body)+'</div></div>',btn("Imprimir ficha","print","","receipt"));
+      +panel("Contenido",'<div class="document-content"><p class="notice">Registro interno · '+esc(t?caseCode(t):"")+(d.approvedBy?' · Aprobado por '+esc(d.approvedBy):'')+'</p>'+(d.fingerprint?'<p class="notice">Huella SHA-256 de la versión aprobada<br><code style="overflow-wrap:anywhere">'+esc(d.fingerprint)+'</code></p>':'')+'<div class="document-text">'+esc(d.body)+'</div></div>',btn("Imprimir ficha","print","","receipt"))+qrPublication(d);
   }
   return heading("Documentos","Redacta, revisa y conserva versiones de documentos internos.",btn("Nuevo documento","document","","plus","primary"))
     +panel("Archivo interno",docTable(db.documents));
@@ -654,17 +705,30 @@ async function execute(command,payload={}){
   finally{busy=false;}
 }
 
+function exportClosure(id){
+  const c=byId(db.closures,id);
+  if(!c)return;
+  const summary=c.summary||Notarial.cashSummary(db,c.id);
+  saveCsv([["Concepto","Valor"],["Fecha y hora",c.closed],["Usuario",c.closedBy],
+    ["Fondo inicial",c.fund/100],...Object.entries(summary.totals).map(([method,amount])=>[method,amount/100]),
+    ["Egresos",summary.expenses/100],["Anulaciones",summary.voided/100],
+    ["Efectivo esperado",(c.fund+c.cashTotal)/100],["Efectivo contado",c.count/100],["Diferencia",(c.count-c.fund-c.cashTotal)/100],
+    ["Justificación",c.note]],"cierre-notarial-"+id);
+}
 function exportCsv() {
+  saveCsv([["Referencia","Cliente","Servicio","Comprobante interno","Importe en soles","Estado"],
+    ...reportSelection.map(t=>[caseCode(t),t.client,t.service,payments(t).filter(p=>!p.voided).map(p=>p.receipt).join(", "),(t.price/100).toFixed(2),paid(t)?"Pagado":received(t)>0?"Pago parcial":"Pendiente"])],
+    "reporte-notarial-"+today());
+}
+function saveCsv(lines,basename){
   const encode = value => {
     const str=String(value ?? "");
     const safe=/^[\s]*[=+\-@]/.test(str)?"'"+str:str;
     return '"'+safe.replaceAll('"','""')+'"';
   };
-  const lines=[["Referencia","Cliente","Servicio","Comprobante interno","Importe en soles","Estado"],
-    ...reportSelection.map(t=>[caseCode(t),t.client,t.service,payments(t).filter(p=>!p.voided).map(p=>p.receipt).join(", "),(t.price/100).toFixed(2),paid(t)?"Pagado":received(t)>0?"Pago parcial":"Pendiente"])];
   const url=URL.createObjectURL(new Blob(["\uFEFF",lines.map(row=>row.map(encode).join(";")).join("\r\n")],{type:"text/csv;charset=utf-8"}));
   const anchor=document.createElement("a");
-  anchor.href=url;anchor.download="reporte-notarial-"+today()+".csv";anchor.click();
+  anchor.href=url;anchor.download=basename+".csv";anchor.click();
   setTimeout(()=>URL.revokeObjectURL(url),1000);
   toast("Reporte exportado.");
 }
@@ -736,6 +800,11 @@ document.addEventListener("click",event=>{
       case "documentApprove":
         modal("Aprobar documento interno",'<p class="notice field full">La aprobación queda registrada en el historial del trámite.</p>',
           async()=>{await perform("document.approve",{id:arg});},"Aprobar");break;
+      case "documentPublish":
+        modal("Habilitar la verificación QR",'<p class="notice field full">Cualquier persona con el enlace podrá consultar el tipo de documento, la versión, la fecha de publicación y la huella. El contenido y los datos del expediente permanecen en la sesión de la sede.</p>',
+          async()=>{await perform("document.publish",{id:arg});},"Publicar enlace QR");break;
+      case "documentUnpublish":
+        reasonModal("Revocar enlace de verificación","document.unpublish",{id:arg},"Revocar enlace");break;
       case "documentWithdraw":reasonModal("Retirar documento","document.withdraw",{id:arg},"Retirar");break;
       case "registry":createRegistry(arg);break;
       case "registryUpdate":updateRegistry(arg);break;
@@ -762,6 +831,8 @@ document.addEventListener("click",event=>{
       case "logout":
         api("logout",{}).then(()=>{account=null;db=Notarial.initial();loginScreen();}).catch(e=>toast(e.message));break;
       case "export":exportCsv();break;
+      case "exportClosure":exportClosure(arg);break;
+      case "refresh":refresh();break;
       case "print":window.print();break;
     }
   }

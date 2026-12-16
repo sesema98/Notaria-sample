@@ -21,3 +21,7 @@
  .shell{display:block}.sidebar,.topbar,.button,.icon-button,#toast{display:none!important}
  main{max-width:none;padding:0}.panel{background:white;border:0}body{background:white}
 }
+.qr-card{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.qr-card img{object-fit:contain;border:1px solid var(--line);border-radius:8px;background:#fff}
+.qr-card p{margin:5px 0}
+.qr-url{overflow-wrap:anywhere}

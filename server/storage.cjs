@@ -17,6 +17,7 @@ function storage() {
     CREATE TABLE IF NOT EXISTS office (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL, revision INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, user TEXT UNIQUE NOT NULL, salt TEXT NOT NULL,
       digest TEXT NOT NULL, role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS verification_counts (token TEXT PRIMARY KEY, visits INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires INTEGER NOT NULL);
   `);
   db.prepare("INSERT OR IGNORE INTO office VALUES(1,?,0)").run(JSON.stringify(initial()));
