@@ -1,6 +1,6 @@
 # Portal Notarial Torres Zevallos
 
-**v0.4 · Piloto para una sede notarial**
+**v0.5 · Piloto para una sede notarial**
 
 Portal web para gestionar trámites, expedientes, cobros y documentos en una sola sede. Usa un servidor Node.js, una base SQLite persistente y perfiles de acceso por función. La instalación local comienza con una base vacía y una cuenta administradora creada por el operador.
 
@@ -25,12 +25,13 @@ Si ya tienes una instalación, respalda la base antes de actualizar. Después de
 
 | Módulo | Flujo disponible |
 | --- | --- |
-| Operaciones y Legal | Creación de tickets y kardex, participantes, revisión, devolución y cierre con control de saldo y aprobación documental. |
+| Operaciones y Legal | Tickets con varios servicios y trámites, liquidación por conceptos, kardex, datos de escritura, índices, revisión y cierre. |
 | Caja y Cobranzas | Apertura, órdenes, pagos parciales, comprobantes internos, anulaciones, egresos y arqueo. Cierre por forma de pago, con impresión y exportación CSV. |
 | Documentos y QR | Borradores, aprobación interna, versiones, huella SHA-256, publicación de enlaces de verificación, revocación e historial de consultas web. |
 | Registros Públicos y Visita Notarial | Seguimiento manual de despachos y asientos internos de cartas, libros, viajes y poderes. |
-| Clientes, Alertas y Gestión | Directorio vinculable a trámites, alertas con vencimiento, producción por servicio, expedientes concluidos y saldos. |
-| Reportes, Mantenimiento y Auditoría | Cruce de tickets y comprobantes, exportación CSV, servicios, tarifas, usuarios y bitácora de cambios. |
+| Clientes, Alertas y Gestión | Directorio de personas naturales y jurídicas, búsqueda local por documento, alertas con vencimiento, producción y saldos. |
+| CNL y UIF / RO | Prevalidación de kardex, registro manual del resultado externo, lotes por periodo y umbral en USD y CSV de revisión interna. |
+| Reportes, Mantenimiento y Auditoría | Cruce de tickets y comprobantes, exportación CSV, servicios, tarifas, conceptos, series de instrumento por registro, usuarios y bitácora de cambios. |
 
 ## Verificar un documento por QR
 
@@ -53,4 +54,4 @@ Para crear un respaldo consistente, ejecuta `npm run backup -- ruta/a/copia.sqli
 
 ## Alcance del piloto
 
-La versión está preparada para evaluación local en una sede. Quedan pendientes la firma digital acreditada, la emisión tributaria, la interconexión entre notarías y las integraciones oficiales con SUNARP, RENIEC, SUNAT, UIF y CNL. El **Catálogo de módulos**, dentro del portal, identifica los flujos locales disponibles y las opciones pendientes.
+La versión está preparada para evaluación local en una sede. Quedan pendientes la firma digital acreditada, la emisión tributaria, la interconexión entre notarías y las integraciones oficiales con SUNARP, RENIEC, SUNAT, UIF y CNL. CNL y UIF / RO cubren la preparación interna. Las transmisiones y los formatos oficiales siguen pendientes de validación. El **Catálogo de módulos**, dentro del portal, identifica los flujos locales disponibles y las opciones pendientes.

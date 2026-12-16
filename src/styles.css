@@ -25,3 +25,13 @@
 .qr-card img{object-fit:contain;border:1px solid var(--line);border-radius:8px;background:#fff}
 .qr-card p{margin:5px 0}
 .qr-url{overflow-wrap:anywhere}
+.ticket-service-row{display:grid;grid-template-columns:minmax(145px,2fr) minmax(110px,1fr) auto;align-items:end;gap:8px}
+.ticket-service-row .field{min-width:0}
+@media(max-width:560px){.ticket-service-row{grid-template-columns:1fr}}
+.ticket-concepts{grid-column:1/-1}
+.ticket-concepts:empty{display:none}
+.ticket-concept-line,.tariff-fields{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ticket-concept-line{padding:6px 0;border-bottom:1px solid var(--line)}
+.ticket-concept-line input[type=number]{width:85px}
+.tariff-fields{border:1px solid var(--line);border-radius:8px;padding:8px}
+.tariff-fields .field{flex:1}

@@ -24,6 +24,14 @@
     return clean;
   }
   const choice = (value, options, name) => options.includes(value) ? value : fail("Selecciona " + name + ".");
+  const personTypes=["Natural","Jurídica"];
+  const documentTypes=["DNI","CE","Pasaporte","RUC","Otro"];
+  function clientDocument(kind,number){
+    const type=choice(kind,documentTypes,"el tipo de documento");
+    const value=text(number,"el número de documento",30).toUpperCase();
+    if(!/^[A-Z0-9][A-Z0-9.-]{1,29}$/.test(value))fail("El número admite letras, números, guion y punto.");
+    return {type,number:value};
+  }
   function money(value, label, zero = false) {
     if (!Number.isSafeInteger(value) || value < (zero ? 0 : 1) || value > 999999999) fail("Revisa el importe de " + label + ".");
     return value;
@@ -47,14 +55,74 @@
   function cashTotal(state) {
     return state.cash?cashSummary(state,state.cash.id).netCash:0;
   }
+  const records={
+    Operaciones:["Extraprotocolar","Libros","Cartas notariales","Autorizaciones de viaje"],
+    Legal:["Escrituras públicas","Vehiculares","No contenciosos","Casos especiales"]
+  };
   const initialServices = [
-    ["Certificación de firmas","Operaciones",4000],["Legalización de fotocopias","Operaciones",1500],
-    ["Legalización de libros","Operaciones",8500],["Transferencia vehicular","Legal",34000],
-    ["Compraventa","Legal",62000],["Poder amplio y general","Legal",28000]
+    ["Certificación de firmas","Operaciones",4000,"Extraprotocolar"],
+    ["Legalización de fotocopias","Operaciones",1500,"Extraprotocolar"],
+    ["Legalización de libros","Operaciones",8500,"Libros"],
+    ["Transferencia vehicular","Legal",34000,"Vehiculares"],
+    ["Compraventa","Legal",62000,"Escrituras públicas"],
+    ["Poder amplio y general","Legal",28000,"Escrituras públicas"]
   ];
+  function serviceRecord(service) {
+    if(service.record!==undefined)return service.record;
+    const known=initialServices.find(([name,area])=>name===service.name&&area===service.area);
+    return known?.[3]||"";
+  }
+  const conceptTypes=["Notarial","Registral"];
+  function tariffConcepts(state,service){
+    return (service.tariffConcepts||[]).map(item=>({...item,concept:byId(state.concepts||[],item.id)}));
+  }
+  function quantity(value,optional=false){
+    if(!Number.isSafeInteger(value)||value<(optional?0:1)||value>100000)fail("Revisa la cantidad del concepto.");
+    return value;
+  }
+  function liquidation(state,service,overrides){
+    if(!overrides||typeof overrides!=="object"||Array.isArray(overrides))fail("Revisa las cantidades de la liquidación.");
+    const configured=tariffConcepts(state,service);
+    if(Object.keys(overrides).some(id=>!configured.some(line=>line.id===id)))fail("Uno de los conceptos no pertenece al servicio.");
+    return [{name:"Tarifa base",type:"Notarial",quantity:1,unit:service.price,total:service.price},
+      ...configured.map(({id,concept,price,defaultQuantity})=>{
+        if(!concept?.active)fail("Revisa los conceptos inactivos vinculados a "+service.name+".");
+        const count=quantity(overrides[id]??defaultQuantity,concept.optional);
+        if(!concept.editable&&count!==defaultQuantity&&!(concept.optional&&count===0))fail("La cantidad de "+concept.name+" es fija.");
+        return {id,name:concept.name,type:concept.type,quantity:count,unit:price,total:count*price};
+      })];
+  }
+  const registerKey=(area,record)=>area+"/"+record;
+  function registerRule(state,ticket){
+    return state.registerRules?.[registerKey(ticket.area,ticket.record)];
+  }
+  function allocateInstrument(state,ticket,now,rule){
+    const year=rule.annual?(ticket.act?.date||day(now)).slice(0,4):"";
+    const key=registerKey(ticket.area,ticket.record)+"/"+rule.prefix+"/"+year;
+    let counter=state.instrumentCounters[key]||0;
+    let instrument;
+    do {
+      counter++;
+      instrument=[rule.prefix,year,String(counter).padStart(5,"0")].filter(Boolean).join("-");
+    } while(state.tickets.some(t=>t.instrument===instrument));
+    state.instrumentCounters[key]=counter;
+    return instrument;
+  }
+  function day(value) {
+    return new Intl.DateTimeFormat("en-CA",{timeZone:"America/Lima",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(value));
+  }
+  function cnlStatus(t) {
+    return t.cnl?.validation || "Pendiente";
+  }
+  function invalidateCnl(t) {
+    if(t.cnl?.validation && t.cnl.send!=="Confirmado") {
+      t.cnl.validation="Pendiente";
+      t.cnl.issues=[];
+    }
+  }
   function initial() {
-    return {tickets:[],services:initialServices.map(([name,area,price],idx)=>({id:"S"+(idx+1),name,area,price,active:true})),
-      nextTicket:1001,nextReceipt:1,cash:null,closures:[],orders:[],expenses:[],documents:[],registry:[],visits:[],audit:[],alerts:[],clients:[]};
+    return {tickets:[],services:initialServices.map(([name,area,price,record],idx)=>({id:"S"+(idx+1),name,area,price,record,multiple:area==="Operaciones",active:true})),
+      nextTicket:1001,nextReceipt:1,cash:null,closures:[],orders:[],expenses:[],documents:[],registry:[],visits:[],audit:[],alerts:[],clients:[],uifBatches:[],concepts:[],registerRules:{},instrumentCounters:{}};
   }
   const allowed = (role, list) => { if (!list.includes(role)) fail("Tu perfil no permite esta acción."); };
   function scope(ticket,role, permitted) {
@@ -73,6 +141,10 @@
     const {role,user}=actor;
     state.alerts ??= [];
     state.clients ??= [];
+    state.uifBatches ??= [];
+    state.concepts ??= [];
+    state.registerRules ??= {};
+    state.instrumentCounters ??= {};
     const {now,id,digest}=meta;
     const log = (t,label) => t.history.push({date:now,label,user});
     const save = (list,record) => {list.unshift(record);return record;};
@@ -82,14 +154,43 @@
     switch(command){
       case "ticket.create": {
         allowed(role,caseRoles);
-        const s=get(state.services,payload.service,"el servicio");
-        if (!s.active || !serviceAreas.includes(s.area)) fail("Ese servicio no está disponible para tu área.");
+        const items=payload.items??[{service:payload.service,quantity:1}];
+        if(!Array.isArray(items)||!items.length||items.length>12)fail("Agrega entre uno y doce servicios.");
+        const seen=new Set();
+        const lines=items.map(item=>{
+          if(!item||typeof item!=="object")fail("El servicio no es válido.");
+          const service=get(state.services,item.service,"el servicio");
+          const record=serviceRecord(service);
+          if(!service.active||!serviceAreas.includes(service.area))fail("Ese servicio no está disponible para tu área.");
+          if(!record||!records[service.area].includes(record))fail("Configura el registro de "+service.name+" en Mantenimiento.");
+          if(seen.has(service.id))fail("Agrupa las cantidades en una sola línea por servicio.");
+          seen.add(service.id);
+          const quantity=item.quantity;
+          if(!Number.isSafeInteger(quantity)||quantity<1||quantity>20)fail("Indica una cantidad de 1 a 20 trámites.");
+          if(quantity>1&&(service.multiple??service.area==="Operaciones")!==true)fail("El servicio no permite crear varios trámites en una línea.");
+          const charges=liquidation(state,service,item.concepts??{});
+          const price=money(charges.reduce((total,line)=>total+line.total,0),"liquidación del servicio",true);
+          return {service,quantity,record,charges,price};
+        });
+        const area=lines[0].service.area;
+        const total=lines.reduce((sum,line)=>sum+line.quantity,0);
+        if(lines.some(line=>line.service.area!==area)||area==="Legal"&&total!==1||total>40)fail("El alta múltiple admite hasta cuarenta trámites de Operaciones.");
         const client=payload.clientId ? get(state.clients,payload.clientId,"la ficha del cliente") : null;
         if(client && !client.active) fail("La ficha del cliente está inactiva.");
-        const t=save(state.tickets,{id:state.nextTicket++,client:client?.name || text(payload.client,"el cliente",100),clientId:client?.id || null,area:s.area,service:s.name,price:s.price,
-          stage:0,created:now,payment:null,participants:[],notes:text(payload.notes,"las notas",500,true),history:[],instrument:null});
-        log(t,"Trámite creado");
-        result={id:t.id,area:t.area};
+        const name=client?.name || text(payload.client,"el cliente",100);
+        const notes=text(payload.notes,"las notas",500,true);
+        const reference=text(payload.reference??"","la referencia",80,true).toUpperCase();
+        const groupId=state.nextTicket;
+        let position=0;
+        for(const {service,quantity,record,charges,price} of lines){
+          for(let i=0;i<quantity;i++){
+            const t=save(state.tickets,{id:state.nextTicket++,groupId,groupSize:total,position:++position,client:name,clientId:client?.id || null,
+              area,service:service.name,serviceId:service.id,record,reference,owner:user,price,charges,
+              stage:0,created:now,payment:null,participants:[],notes,history:[],instrument:null});
+            log(t,"Trámite creado");
+          }
+        }
+        result={id:groupId,area,total};
         break;
       }
       case "ticket.participant": {
@@ -99,6 +200,7 @@
         const relation=choice(payload.relation,["Solicitante","Interviniente","Representante","Testigo"],"la calidad del participante");
         if(t.participants.some(p=>p.name.toLowerCase()===name.toLowerCase()&&p.role===relation)) fail("El participante ya figura con esa calidad.");
         t.participants.push({id,name,role:relation});
+        invalidateCnl(t);
         log(t,"Participante añadido");
         break;
       }
@@ -108,6 +210,7 @@
         const p=get(t.participants,payload.participant,"el participante");
         t.participants=t.participants.filter(item=>item.id!==p.id);
         if(!t.participants.length)t.stage=0;
+        invalidateCnl(t);
         log(t,"Participante retirado");
         break;
       }
@@ -126,10 +229,13 @@
           if(balance(t)!==0) fail("Queda saldo por cobrar.");
           const completed=state.documents.some(d=>d.ticketId===t.id && d.state==="Aprobado");
           if(!completed) fail("Aprueba un documento interno antes del cierre.");
-          t.instrument=text(payload.instrument,"la referencia de instrumento",55,t.area==="Operaciones");
+          const numbering=registerRule(state,t);
+          t.instrument=numbering?.automatic?allocateInstrument(state,t,now,numbering)
+            :text(payload.instrument,"la referencia de instrumento",55,t.area==="Operaciones");
           if(t.instrument && state.tickets.some(other=>other.id!==t.id&&other.instrument===t.instrument)) fail("La referencia de instrumento ya existe.");
         }
         t.stage++;
+        invalidateCnl(t);
         log(t,"Etapa: "+stages[t.stage]);
         break;
       }
@@ -137,6 +243,7 @@
         const t=ticket(caseRoles);
         if(![2,3].includes(t.stage)) fail("Solo se puede devolver desde revisión o firma.");
         t.stage=1;
+        invalidateCnl(t);
         log(t,"Devuelto: "+text(payload.reason,"el motivo",160));
         break;
       }
@@ -215,9 +322,59 @@
         const name=text(payload.name,"el nombre",100),area=choice(payload.area,areas,"el área");
         if(state.services.some(s=>s.id!==payload.id && s.area===area && s.name.toLowerCase()===name.toLowerCase())) fail("El servicio ya existe en esa área.");
         const service=payload.id ? get(state.services,payload.id,"el servicio") : {id:"S"+(state.services.length+1),active:true};
-        Object.assign(service,{name,area,price:money(payload.price,"tarifa",true)});
+        const previousRecord=service.area===area?serviceRecord(service):"";
+        const record=payload.record===undefined?previousRecord:text(payload.record,"el registro",60,true);
+        if(record)choice(record,records[area],"un registro del área");
+        if(payload.multiple!==undefined&&typeof payload.multiple!=="boolean")fail("La configuración de varios trámites no es válida.");
+        Object.assign(service,{name,area,record,multiple:area==="Operaciones"&&(payload.multiple??service.multiple??true),
+          price:money(payload.price,"tarifa",true)});
         if(!payload.id)state.services.push(service);
         result={id:service.id};
+        break;
+      }
+      case "concept.save": {
+        allowed(role,["administrador"]);
+        const name=text(payload.name,"el nombre del concepto",100);
+        const type=choice(payload.type,conceptTypes,"el tipo de concepto");
+        if(state.concepts.some(c=>c.id!==payload.id&&c.name.toLowerCase()===name.toLowerCase()&&c.type===type))fail("El concepto ya existe.");
+        if(typeof payload.editable!=="boolean"||typeof payload.optional!=="boolean")fail("Configura las opciones del concepto.");
+        const concept=payload.id ? get(state.concepts,payload.id,"el concepto") : {id,active:true};
+        Object.assign(concept,{name,type,editable:payload.editable,optional:payload.optional});
+        if(!payload.id)state.concepts.unshift(concept);
+        result={id:concept.id};
+        break;
+      }
+      case "concept.toggle": {
+        allowed(role,["administrador"]);
+        const concept=get(state.concepts,payload.id,"el concepto");
+        concept.active=!concept.active;
+        break;
+      }
+      case "service.tariff": {
+        allowed(role,["administrador"]);
+        const service=get(state.services,payload.id,"el servicio");
+        if(!Array.isArray(payload.concepts)||payload.concepts.length>40)fail("Revisa la lista de conceptos.");
+        const seen=new Set();
+        service.tariffConcepts=payload.concepts.map(item=>{
+          if(!item||typeof item!=="object")fail("La línea del concepto no es válida.");
+          const concept=get(state.concepts,item.id,"el concepto");
+          if(!concept.active||seen.has(concept.id))fail("Elige conceptos activos distintos.");
+          seen.add(concept.id);
+          return {id:concept.id,price:money(item.price,"tarifa unitaria",true),defaultQuantity:quantity(item.defaultQuantity)};
+        });
+        break;
+      }
+      case "register.configure": {
+        allowed(role,["administrador"]);
+        const area=choice(payload.area,areas,"el área");
+        const record=choice(payload.record,records[area],"el registro notarial");
+        const prefix=text(payload.prefix,"el prefijo",12,!payload.automatic).toUpperCase();
+        if(prefix&&!/^[A-Z][A-Z0-9]{0,11}$/.test(prefix))fail("El prefijo empieza con una letra y admite letras y números.");
+        if(typeof payload.automatic!=="boolean"||typeof payload.annual!=="boolean")fail("Selecciona el modo de numeración y reinicio.");
+        const key=registerKey(area,record);
+        if(payload.automatic&&Object.entries(state.registerRules).some(([other,rule])=>other!==key&&rule.automatic&&rule.prefix===prefix))fail("El prefijo automático debe ser distinto por registro.");
+        state.registerRules[key]={automatic:payload.automatic,annual:payload.annual,prefix};
+        result={id:key};
         break;
       }
       case "service.toggle":
@@ -265,6 +422,7 @@
           Object.assign(d,{state:"Retirado",withdrawn:now,reason:text(payload.reason,"el motivo",180)});
           endPublication(d,now,user,"Documento retirado");
         }
+        invalidateCnl(t);
         log(t,"Documento "+d.state.toLowerCase()+" · "+d.kind+" v"+d.version);
         break;
       }
@@ -285,6 +443,95 @@
           log(t,"Verificación QR revocada · "+d.kind+" v"+d.version);
         }
         result={id:d.id};
+        break;
+      }
+      case "ticket.actData": {
+        const t=ticket(archiveRoles);
+        if(t.area!=="Legal")fail("Los datos del acto corresponden a un kardex legal.");
+        if(!caseRoles.includes(role))fail("Tu perfil no puede modificar el acto.");
+        if(t.cnl?.send==="Confirmado")fail("El acto tiene una confirmación externa registrada.");
+        const record=choice(payload.record,records.Legal,"el registro notarial");
+        const actDate=date(payload.actDate,"la fecha de escritura");
+        if(actDate>day(now))fail("La fecha de escritura no puede estar en el futuro.");
+        const currency=payload.currency??"";
+        const value=payload.value??null;
+        if(currency!==""||value!==null){
+          choice(currency,["PEN","USD"],"la moneda del acto");
+          money(value,"valor declarado del acto",true);
+        }
+        t.record=record;
+        t.act={date:actDate,currency,value};
+        invalidateCnl(t);
+        log(t,"Datos del acto actualizados");
+        break;
+      }
+      case "cnl.validate": {
+        allowed(role,[...all,"legal"]);
+        if(!Array.isArray(payload.ids)||!payload.ids.length||payload.ids.length>100)fail("Selecciona entre uno y cien kardex.");
+        for(const ticketId of new Set(payload.ids.map(String))){
+          const t=scope(get(state.tickets,ticketId,"el kardex"),role,[...all,"legal"]);
+          if(t.area!=="Legal"||t.cnl?.send==="Confirmado")fail("Selecciona kardex legales aún sin confirmación externa.");
+          const issues=[];
+          if(!records.Legal.includes(t.record))issues.push("Sin registro notarial");
+          if(!t.act?.date)issues.push("Sin fecha de escritura");
+          if(!t.instrument)issues.push("Sin instrumento");
+          if(!t.participants.length)issues.push("Sin participantes");
+          if(!state.documents.some(d=>d.ticketId===t.id&&d.state==="Aprobado"))issues.push("Sin documento aprobado");
+          t.cnl={...t.cnl,validation:issues.length?"Con observaciones":"Listo",issues,checkedAt:now,checkedBy:user,
+            send:t.cnl?.send||"Por transmitir"};
+          log(t,"Prevalidación CNL · "+t.cnl.validation);
+        }
+        break;
+      }
+      case "cnl.result": {
+        const t=ticket(all);
+        if(t.area!=="Legal"||t.cnl?.validation!=="Listo"||t.cnl.send==="Confirmado")fail("El kardex requiere una validación interna vigente.");
+        const status=choice(payload.status,["Confirmado","Rechazado"],"el resultado");
+        const reference=text(payload.reference,"la constancia o referencia externa",100,status==="Rechazado");
+        const note=text(payload.note,"el motivo del rechazo",180,status==="Confirmado");
+        const event={status,reference,note,at:now,user};
+        t.cnl={...t.cnl,send:status,result:event,history:[...(t.cnl.history||[]),event]};
+        log(t,"Resultado CNL registrado manualmente · "+status);
+        break;
+      }
+      case "uif.prepare": {
+        allowed(role,all);
+        const start=date(payload.start,"la fecha inicial"),end=date(payload.end,"la fecha final");
+        if(start>end)fail("La fecha inicial debe ser anterior o igual a la final.");
+        const threshold=money(payload.threshold,"umbral en USD",true);
+        const rate=payload.rate;
+        if(!Number.isSafeInteger(rate)||rate<1||rate>10000000)fail("Indica un tipo de cambio mayor que cero, con hasta cuatro decimales.");
+        const lines=[],missing=[];
+        for(const t of state.tickets){
+          if(t.area!=="Legal"||t.stage!==4)continue;
+          if(!t.act?.date){
+            const candidate=day(t.created);
+            if(candidate>=start&&candidate<=end)missing.push({id:t.id,reason:"Sin fecha de escritura"});
+            continue;
+          }
+          if(t.act.date<start||t.act.date>end)continue;
+          if(!["PEN","USD"].includes(t.act.currency)||!Number.isSafeInteger(t.act.value)){
+            missing.push({id:t.id,reason:"Sin valor declarado del acto"});
+            continue;
+          }
+          const usd=t.act.currency==="USD"?t.act.value:Math.round(t.act.value*10000/rate);
+          const qualifies=t.act.currency==="USD"?t.act.value>=threshold:BigInt(t.act.value)*10000n>=BigInt(threshold)*BigInt(rate);
+          if(qualifies)lines.push({id:t.id,record:t.record,instrument:t.instrument,service:t.service,date:t.act.date,
+            currency:t.act.currency,value:t.act.value,usd});
+        }
+        save(state.uifBatches,{id,start,end,rate,threshold,lines,missing,state:"En revisión",created:now,user});
+        result={id};
+        break;
+      }
+      case "uif.review": {
+        allowed(role,all);
+        const batch=get(state.uifBatches,payload.id,"el lote");
+        if(batch.state!=="En revisión")fail("El lote ya está revisado.");
+        if(batch.missing.length)fail("Completa los expedientes observados y prepara un lote nuevo.");
+        if(!batch.lines.length)fail("El lote no contiene actos que cumplan el filtro.");
+        batch.reviewed=now;
+        batch.reviewedBy=user;
+        batch.state="Revisado";
         break;
       }
       case "registry.create": {
@@ -315,6 +562,17 @@
         const contact=text(payload.contact,"el contacto",120,true);
         if(reference && state.clients.some(c=>c.id!==payload.id && c.reference.toLowerCase()===reference.toLowerCase())) fail("La referencia interna ya está en uso.");
         const client=payload.id ? get(state.clients,payload.id,"el cliente") : {id,active:true,created:now};
+        if(payload.personType!==undefined){
+          const personType=choice(payload.personType,personTypes,"el tipo de persona");
+          const document=payload.documentType||payload.documentNumber?clientDocument(payload.documentType,payload.documentNumber):null;
+          if(document&&state.clients.some(c=>c.id!==client.id&&c.document?.type===document.type&&c.document.number===document.number))fail("Ya existe una ficha con ese documento.");
+          const address=text(payload.address??"","la dirección",180,true);
+          const ubigeo=text(payload.ubigeo??"","el ubigeo",30,true);
+          if(ubigeo&&!/^\d{6}$/.test(ubigeo))fail("El ubigeo debe contener seis dígitos.");
+          const email=text(payload.email??"","el correo",120,true);
+          if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))fail("Revisa el correo electrónico.");
+          Object.assign(client,{personType,document,address,ubigeo,email});
+        }
         Object.assign(client,{name,reference,contact,updated:now});
         if(!payload.id)state.clients.unshift(client);
         result={id:client.id};
@@ -361,7 +619,7 @@
     state.audit.unshift({id,date:now,user,role,command,resource:String(result.id ?? result.receipt ?? payload.id ?? "")});
     return result;
   }
-  const api={initial,act,byId,payments,received,balance,cashTotal,cashSummary,activePublication,stages,methods,roles};
+  const api={initial,act,byId,payments,received,balance,cashTotal,cashSummary,activePublication,records,serviceRecord,cnlStatus,day,conceptTypes,tariffConcepts,registerRule,clientDocument,personTypes,documentTypes,stages,methods,roles};
   if(typeof module==="object"&&module.exports)module.exports=api;
   else root.Notarial=api;
 })(globalThis);

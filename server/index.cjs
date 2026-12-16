@@ -38,6 +38,10 @@ function project(full,row,user){
   if(area)scoped.tickets=scoped.tickets.filter(t=>t.area===area);
   const ids=new Set(scoped.tickets.map(t=>t.id));
   scoped.alerts=(scoped.alerts || []).filter(alert=>ids.has(alert.ticketId));
+  scoped.uifBatches=privileged(user.role)?(scoped.uifBatches||[]):[];
+  scoped.concepts??=[];
+  scoped.registerRules??={};
+  delete scoped.instrumentCounters;
   const clients=scoped.clients || [];
   if(privileged(user.role))scoped.clients=clients;
   else if(["operaciones","legal"].includes(user.role))scoped.clients=clients.filter(c=>c.active).map(({id,name})=>({id,name,active:true}));
@@ -46,7 +50,7 @@ function project(full,row,user){
     scoped.cash=null;scoped.closures=[];scoped.orders=[];scoped.expenses=[];
   }
   if(user.role==="caja" || user.role==="archivo"){
-    scoped.tickets=scoped.tickets.map(({participants,notes,...t})=>({...t,participants:[],notes:""}));
+    scoped.tickets=scoped.tickets.map(({participants,notes,act,cnl,...t})=>({...t,participants:[],notes:""}));
     if(user.role==="caja")scoped.tickets.forEach(t=>{t.history=[];});
   }
   scoped.documents=user.role==="caja"?[]:scoped.documents.filter(d=>ids.has(d.ticketId));
@@ -143,6 +147,16 @@ async function handle(req,res){
   const user=session(req);
   if(!user){send(res,401,{error:"Inicia sesión para continuar."});return;}
   if(req.method==="GET" && pathname==="/api/state"){send(res,200,current(user));return;}
+  if(req.method==="POST" && pathname==="/api/client-by-document"){
+    if(!["administrador","notario","operaciones","legal"].includes(user.role)){
+      send(res,403,{error:"Tu perfil no puede consultar clientes por documento."});return;
+    }
+    const input=await jsonBody(req);
+    const doc=domain.clientDocument(input.documentType,input.documentNumber);
+    const clients=JSON.parse(stateRow().state).clients||[];
+    const client=clients.find(c=>c.active&&c.document?.type===doc.type&&c.document.number===doc.number);
+    send(res,200,{client:client?{id:client.id,name:client.name}:null});return;
+  }
   if(req.method==="POST" && pathname==="/api/logout"){
     db.prepare("DELETE FROM sessions WHERE hash=?").run(user.hash);
     send(res,200,{},{"Set-Cookie":cookie("",0)});return;

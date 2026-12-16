@@ -69,12 +69,12 @@ async function perform(command,payload={}){
 const groups = [
   ["GENERAL",[["inicio","Inicio","home"]]],
   ["TRABAJO NOTARIAL",[["operaciones","Operaciones","ticket"],["legal","Legal y Kardex","folder"],["caja","Caja","cash"],["cobranzas","Cobranzas","receipt"]]],
-  ["DOCUMENTOS Y ARCHIVO",[["documentos","Documentos","receipt"],["registros","Registros Públicos","building"],["visita","Visita Notarial","folder"]]],
+  ["DOCUMENTOS Y ARCHIVO",[["documentos","Documentos","receipt"],["cnl","CNL","check"],["uif","UIF / RO","receipt"],["registros","Registros Públicos","building"],["visita","Visita Notarial","folder"]]],
   ["GESTIÓN",[["gestion","Gestión","chart"],["alertas","Alertas","clock"],["reportes","Reportes","chart"],["administracion","Administración","people"],["mantenimiento","Mantenimiento","settings"],["auditoria","Auditoría","clock"],["modulos","Catálogo de módulos","grid"]]]
 ];
 const labels = Object.fromEntries(groups.flatMap(([,items]) => items.map(([path,label]) => [path,label])));
 const ticketCode = id => "TK-" + id;
-const caseCode = ticket => ticket.area === "Legal" ? "K-" + ticket.id : ticketCode(ticket.id);
+const caseCode = ticket => ticket.area === "Legal" ? "K-" + ticket.id : ticket.groupSize>1?"TR-"+ticket.id:ticketCode(ticket.id);
 const orderCode = order => "OC-" + order.id;
 const paid = ticket => balance(ticket)===0;
 const statusBadge = (text,tone="") => '<span class="badge '+tone+'">'+esc(text)+'</span>';
@@ -115,7 +115,8 @@ function quick(title,desc,hash,glyph) {
 }
 function ticketTable(tickets,area="") {
   return table([area==="Legal" ? "Kardex" : "Referencia","Cliente y servicio","Etapa","Pago","Importe",""],tickets.map(ticket => [
-    detailRef(ticket),esc(ticket.client)+'<small>'+esc(ticket.service)+'</small>',stageBadge(ticket),paymentBadge(ticket),soles(ticket.price),detailLink(ticket)
+    detailRef(ticket)+(ticket.groupSize>1?'<small><a class="text-link" href="#operaciones/ticket-'+ticket.groupId+'">'+ticketCode(ticket.groupId)+'</a></small>':""),
+    esc(ticket.client)+'<small>'+esc(ticket.service)+'</small>',stageBadge(ticket),paymentBadge(ticket),soles(ticket.price),detailLink(ticket)
   ]),"No se encontraron trámites.");
 }
 function home() {
@@ -134,25 +135,159 @@ function home() {
 function filterBar(search, extra="") {
   return '<div class="filters"><input data-filter="query" type="search" aria-label="Buscar en esta vista" placeholder="'+search+'">'+extra+'</div><div id="results"></div>';
 }
+function dateFields(){
+  return field("Desde",'<input type="date" data-filter="from">')+field("Hasta",'<input type="date" data-filter="to">');
+}
 function proceedings(area) {
   return heading(area==="Legal"?"Legal y Kardex":"Operaciones",area==="Legal"
     ?"Consulta expedientes protocolares, participantes y avance del kardex."
     :"Registra tickets extraprotocolares y sigue el avance de cada trámite.",
     canEditTicket()?btn(area==="Legal"?"Nuevo kardex":"Nuevo ticket","ticket",area,"plus","primary"):"")
+    +(area==="Legal"?tabs("legal",[["bandeja","Bandeja"],["cronologico","Índice cronológico"],["alfabetico","Índice alfabético"]],"bandeja"):"")
     +panel("Bandeja de trámites",filterBar("Buscar referencia, cliente o servicio",
-      field("Etapa",'<select data-filter="stage">'+selectOptions([["","Todas"],...stages.map((s,i)=>[i,s])],"")+'</select>')+
-      field("Pago",'<select data-filter="payment">'+selectOptions([["","Todos"],["pending","Pendiente"],["paid","Pagado"]],"")+'</select>')));
+      field("Etapa",'<select data-filter="stage">'+selectOptions([["","Todas"],...stages.map((stage,i)=>[i,stage])],"")+'</select>')+
+      field("Pago",'<select data-filter="payment">'+selectOptions([["","Todos"],["pending","Pendiente"],["paid","Pagado"]],"")+'</select>')+dateFields()));
 }
+function legalIndex(view){
+  return heading(view==="cronologico"?"Índice cronológico":"Índice alfabético",
+    "Consulta las escrituras concluidas con fecha e instrumento registrados.",btn("Exportar índice","indexCsv","","download"))
+    +tabs("legal",[["bandeja","Bandeja"],["cronologico","Índice cronológico"],["alfabetico","Índice alfabético"]],view)
+    +panel("Escrituras inscritas en el índice",filterBar("Buscar instrumento, cliente o kardex",dateFields()
+      +field("Registro",'<select data-filter="record">'+selectOptions([["","Todos"],...Notarial.records.Legal.map(r=>[r,r])],"")+'</select>')));
+}
+let indexSelection=[];
+function legalIndexResult(items,filter,view){
+  const numeric=(a,b)=>a.localeCompare(b,"es",{numeric:true});
+  indexSelection=items.filter(t=>t.area==="Legal"&&t.stage===4&&t.instrument&&t.act?.date
+    &&(!filter("from")||t.act.date>=filter("from"))&&(!filter("to")||t.act.date<=filter("to"))
+    &&(!filter("record")||t.record===filter("record")))
+    .sort((a,b)=>(view==="alfabetico"?numeric(a.client,b.client):a.act.date.localeCompare(b.act.date))
+      ||numeric(a.instrument,b.instrument)||a.id-b.id);
+  return table(["Fecha","Instrumento","Kardex","Registro","Cliente","Servicio"],indexSelection.map(t=>[
+    t.act.date,esc(t.instrument),detailRef(t),esc(t.record||"—"),esc(t.client),esc(t.service)
+  ]));
+}
+function groupedTicket(id){
+  const list=db.tickets.filter(t=>t.area==="Operaciones"&&(t.groupId??t.id)===id).sort((a,b)=>a.id-b.id);
+  if(!list.length)return heading("Ticket no encontrado","Comprueba la referencia.",link("Volver","operaciones","back"));
+  const sums=list.reduce((total,t)=>({price:total.price+t.price,due:total.due+due(t)}),{price:0,due:0});
+  const byService=new Map();
+  for(const t of list){
+    const totals=byService.get(t.service)||{count:0,price:0,due:0};
+    totals.count++;totals.price+=t.price;totals.due+=due(t);
+    byService.set(t.service,totals);
+  }
+  return heading(ticketCode(id),esc(list[0].client)+(list[0].reference?" · "+esc(list[0].reference):""),link("Volver a Operaciones","operaciones","back"))
+    +'<div class="metrics">'+metric("Trámites",list.length,"folder")+metric("Importe total",soles(sums.price),"cash")+metric("Saldo total",soles(sums.due),"receipt")+'</div>'
+    +panel("Liquidación por servicio",table(["Servicio","Trámites","Importe","Saldo"],Array.from(byService,([name,row])=>[esc(name),row.count,soles(row.price),soles(row.due)])))
+    +panel("Trámites del ticket",ticketTable(list));
+}
+function actPanel(t){
+  if(t.area!=="Legal"||!roleIn("administrador","notario","legal"))return "";
+  return panel("Datos de escritura y valor declarado",'<dl><dt>Registro</dt><dd>'+esc(t.record||"Sin registro")
+    +'</dd><dt>Fecha de escritura</dt><dd>'+esc(t.act?.date||"Pendiente")+'</dd><dt>Valor del acto</dt><dd>'
+    +(t.act?.value!=null?esc(t.act.currency)+" "+(t.act.value/100).toFixed(2):"Sin valor declarado")+'</dd></dl>',
+    t.cnl?.send==="Confirmado"?"":btn("Editar datos del acto","actData",t.id,"edit"));
+}
+function editAct(id){
+  const t=byId(db.tickets,id);
+  if(!t)return;
+  modal("Datos del acto",field("Registro",select("record",Notarial.records.Legal.map(r=>[r,r]),t.record),true)
+    +field("Fecha de escritura",input("actDate","date",'required max="'+today()+'" value="'+esc(t.act?.date)+'"'),true)
+    +field("Moneda del acto",select("currency",[["","Sin declarar"],["PEN","PEN"],["USD","USD"]],t.act?.currency||""))
+    +field("Valor declarado",input("value","number",'min="0" max="9999999.99" step="0.01" value="'+esc(t.act?.value!=null?t.act.value/100:"")+'"')),
+    async data=>{
+      await perform("ticket.actData",{id,record:data.get("record"),actDate:data.get("actDate"),currency:data.get("currency"),
+        value:data.get("value")===""?null:amount(data,"value")});
+    });
+}
+function cnlScreen(){
+  const validation=[["","Todos"],["Pendiente","Pendiente"],["Listo","Listo"],["Con observaciones","Con observaciones"]];
+  const sending=[["","Todos"],["Por transmitir","Por transmitir"],["Confirmado","Confirmado"],["Rechazado","Rechazado"]];
+  const drop=(key,list)=>'<select data-filter="'+key+'">'+selectOptions(list,"")+'</select>';
+  return heading("Bandeja CNL","Prevalida kardex y registra constancias de envíos realizados por el canal correspondiente.",btn("Exportar bandeja","cnlCsv","","download"))
+    +'<p class="notice">La validación interna comprueba los datos disponibles en el portal. Los resultados externos se registran manualmente.</p>'
+    +panel("Kardex para validación",filterBar("Buscar kardex, instrumento o servicio",field("Registro",drop("record",[["","Todos"],...Notarial.records.Legal.map(r=>[r,r])]))
+      +field("Validación",drop("validation",validation))+field("Envío",drop("send",sending))
+      +field("Desde",'<input type="date" data-filter="from">')+field("Hasta",'<input type="date" data-filter="to">')),
+      btn("Validar selección","cnlValidate","","check","primary"));
+}
+let cnlSelection=[];
+function cnlResults(items,filter){
+  cnlSelection=items.filter(t=>t.area==="Legal"
+    &&(!filter("from")||(t.act?.date||Notarial.day(t.created))>=filter("from"))
+    &&(!filter("to")||(t.act?.date||Notarial.day(t.created))<=filter("to"))
+    &&(!filter("record")||filter("record")===t.record)
+    &&(!filter("validation")||filter("validation")===Notarial.cnlStatus(t))
+    &&(!filter("send")||filter("send")===(t.cnl?.send||"Por transmitir")));
+  const entries=cnlSelection.map(t=>[
+    t.cnl?.send==="Confirmado"?"—":'<input type="checkbox" data-cnl-id="'+t.id+'" aria-label="Seleccionar '+caseCode(t)+'">',
+    detailRef(t)+'<small>'+esc(t.instrument||"Sin instrumento")+'</small>',
+    esc(t.record||"—")+'<small>'+esc(t.service)+'</small>',esc(t.act?.date||"—"),
+    statusBadge(Notarial.cnlStatus(t),t.cnl?.validation==="Listo"?"good":"neutral")+(t.cnl?.issues||[]).map(issue=>'<small>'+esc(issue)+'</small>').join(""),
+    statusBadge(t.cnl?.send||"Por transmitir",t.cnl?.send==="Confirmado"?"good":t.cnl?.send==="Rechazado"?"bad":"neutral")
+      +(t.cnl?.result?'<small>'+esc(t.cnl.result.reference||t.cnl.result.note)+'</small>':""),
+    canApprove()&&t.cnl?.validation==="Listo"&&t.cnl.send!=="Confirmado"?btn("Registrar resultado","cnlResult",t.id):"—"
+  ]);
+  return '<div class="metrics">'+metric("Kardex",entries.length,"folder")
+    +metric("Listos",cnlSelection.filter(t=>t.cnl?.validation==="Listo").length,"check")
+    +metric("Con observaciones",cnlSelection.filter(t=>t.cnl?.validation==="Con observaciones").length,"clock")
+    +metric("Confirmados",cnlSelection.filter(t=>t.cnl?.send==="Confirmado").length,"receipt")+'</div>'
+    +table(["","Kardex","Registro y servicio","Fecha escritura","Validación","Envío","Acción"],entries);
+}
+function cnlResultModal(id){
+  modal("Registrar resultado externo",field("Resultado",select("status",[["Confirmado","Confirmado"],["Rechazado","Rechazado"]]),true)
+    +field("Referencia externa",input("reference","text",'maxlength="100"'),true)
+    +field("Motivo si hubo rechazo",input("note","text",'maxlength="180"'),true),async data=>{
+      await perform("cnl.result",{id,...Object.fromEntries(data)});
+    });
+}
+function uifScreen(id){
+  const batch=byId(db.uifBatches,id);
+  if(!batch)return heading("Lotes UIF / RO","Prepara una revisión interna de kardex según el periodo, el tipo de cambio y el monto mínimo.",btn("Preparar lote","uifPrepare","","plus","primary"))
+    +'<p class="notice">La selección usa el valor declarado del acto. Los honorarios y cobros de Caja se registran aparte.</p>'
+    +panel("Lotes preparados",table(["Periodo","S/ por USD","Umbral USD","Actos","Observados","Estado",""],db.uifBatches.map(b=>[
+      b.start+" a "+b.end,(b.rate/10000).toFixed(4),(b.threshold/100).toFixed(2),b.lines.length,b.missing.length,statusBadge(b.state,b.state==="Revisado"?"good":"neutral"),
+      link("Ver lote","uif/"+b.id,"eye")
+    ])));
+  const reference=id=>{const t=byId(db.tickets,id);return t?detailRef(t):"K-"+id;};
+  return heading("Lote UIF / RO",batch.start+" a "+batch.end+" · "+batch.state,link("Volver a lotes","uif","back"))
+    +'<p class="notice">Archivo de revisión interna. Los actos sin datos se listan para su corrección en Legal.</p>'
+    +panel("Actos en el lote",table(["Kardex","Instrumento","Fecha","Servicio","Valor declarado","Equiv. USD"],batch.lines.map(row=>[
+      reference(row.id),esc(row.instrument),row.date,esc(row.service),row.currency+" "+(row.value/100).toFixed(2),(row.usd/100).toFixed(2)
+    ])),btn("Descargar revisión CSV","uifCsv",batch.id,"download")
+      +(batch.state==="En revisión"&&!batch.missing.length&&batch.lines.length?btn("Marcar revisado","uifReview",batch.id,"check"):""))
+    +panel("Actos con datos por completar",table(["Kardex","Observación"],batch.missing.map(row=>[reference(row.id),esc(row.reason)])));
+}
+function prepareUif(){
+  modal("Preparar lote UIF / RO",field("Fecha inicial",input("start","date",'required value="'+today().slice(0,8)+'01"'))
+    +field("Fecha final",input("end","date",'required value="'+today()+'"'))
+    +field("Soles por USD",input("rate","number",'required min="0.0001" max="1000" step="0.0001"'))
+    +field("Monto mínimo USD",moneyInput("threshold")),async data=>{
+      const result=await perform("uif.prepare",{start:data.get("start"),end:data.get("end"),rate:Math.round(Number(data.get("rate"))*10000),threshold:amount(data,"threshold")});
+      return {path:"uif/"+result.id};
+    },"Preparar");
+}
+function exportUif(id){
+  const b=byId(db.uifBatches,id);
+  if(!b)return;
+  saveCsv([["Estado","Kardex","Fecha","Registro","Instrumento","Servicio","Moneda","Valor","Equiv. USD","Observación"],
+    ...b.lines.map(row=>["Incluido","K-"+row.id,row.date,row.record,row.instrument,row.service,row.currency,(row.value/100).toFixed(2),(row.usd/100).toFixed(2),""]),
+    ...b.missing.map(row=>["Por completar","K-"+row.id,"","","","","","","",row.reason])],"revision-uif-"+b.start+"-"+b.end);
+}
+
 function ticketDetail(ticket) {
   const back = ticket.area==="Legal"?"legal":"operaciones";
   const active=ticket.stage<4;
   return heading(caseCode(ticket),esc(ticket.service)+" · "+esc(ticket.client),link("Volver a la bandeja",back,"back"))
-    +'<div class="detail-grid">'+panel("Ficha del trámite",'<dl><dt>Referencia de ticket</dt><dd>'+ticketCode(ticket.id)+'</dd><dt>Ingreso</dt><dd>'+dateText(ticket.created)+'</dd><dt>Etapa</dt><dd>'+stageBadge(ticket)+'</dd><dt>Instrumento</dt><dd>'+esc(ticket.instrument || "Pendiente")+'</dd><dt>Notas</dt><dd>'+esc(ticket.notes || "Sin notas")+'</dd></dl><div class="actions">'
+    +'<div class="detail-grid">'+panel("Ficha del trámite",'<dl><dt>Referencia de ticket</dt><dd>'+(ticket.groupSize>1?link(ticketCode(ticket.groupId),"operaciones/ticket-"+ticket.groupId):ticketCode(ticket.groupId??ticket.id))+'</dd><dt>Ingreso</dt><dd>'+dateText(ticket.created)+'</dd><dt>Registro</dt><dd>'+esc(ticket.record||"Sin registro")+'</dd><dt>Referencia</dt><dd>'+esc(ticket.reference||"—")+'</dd><dt>Etapa</dt><dd>'+stageBadge(ticket)+'</dd><dt>Instrumento</dt><dd>'+esc(ticket.instrument || "Pendiente")+'</dd><dt>Notas</dt><dd>'+esc(ticket.notes || "Sin notas")+'</dd></dl><div class="actions">'
       +(active&&canEditTicket()&&(ticket.stage!==3||canApprove())?btn("Avanzar a "+stages[ticket.stage+1],"advance",ticket.id,"arrow","primary"):"")
       +(active&&canEditTicket()?btn("Editar notas","notes",ticket.id,"edit"):"")
       +(canEditTicket()&&[2,3].includes(ticket.stage)?btn("Devolver para corrección","return",ticket.id):"")+'</div>')
     +panel("Liquidación y Caja",'<dl><dt>Importe</dt><dd>'+soles(ticket.price)+'</dd><dt>Cobrado</dt><dd>'+soles(received(ticket))+'</dd><dt>Saldo</dt><dd>'+soles(due(ticket))+'</dd><dt>Estado de pago</dt><dd>'+paymentBadge(ticket)+'</dd></dl>'
       +(canCash()&&due(ticket)>0?btn("Registrar cobro","pay",ticket.id,"cash","primary"):""))+'</div>'
+    +actPanel(ticket)
+    +(ticket.charges?.length?panel("Conceptos de la liquidación",chargeTable(ticket.charges)):"")
     +panel("Participantes",table(["Nombre","Calidad",""],ticket.participants.map(item=>[esc(item.name),esc(item.role),ticket.stage<3&&canEditTicket()?btn("Retirar","participantRemove",ticket.id+"|"+item.id):""]),"No hay participantes visibles."),ticket.stage<3&&canEditTicket()?btn("Añadir participante","participant",ticket.id,"plus"):"")
     +panel("Documentos internos",docTable(db.documents.filter(d=>d.ticketId===ticket.id)),active&&(canEditTicket()||canArchive())?btn("Nuevo documento","document",ticket.id,"plus"):"")
     +(ticket.area==="Legal"&&ticket.stage===4&&canArchive()?panel("Despacho registral",registryTable(db.registry.filter(r=>r.ticketId===ticket.id)),btn("Preparar despacho","registry",ticket.id,"plus")):"")
@@ -234,12 +369,78 @@ function reports(view) {
       +field("Área",'<select data-filter="area">'+selectOptions([["","Todas"],["Legal","Legal"],["Operaciones","Operaciones"]],"")+'</select>')))
     +panel("Resumen por servicio",'<div id="report-summary"></div>');
 }
-function maintenance() {
+function conceptsScreen(){
+  return heading("Conceptos liquidables","Configura los cargos que se pueden añadir a las tarifas de los servicios.",btn("Nuevo concepto","concept","","plus","primary"))
+    +maintenanceTabs("conceptos")+panel("Catálogo de conceptos",table(["Concepto","Tipo","Cantidad","Inclusión","Estado",""],
+      db.concepts.map(c=>[esc(c.name),esc(c.type),c.editable?"Editable":"Fija",c.optional?"Opcional":"Obligatoria",
+        statusBadge(c.active?"Activo":"Inactivo",c.active?"good":"neutral"),
+        '<div class="actions">'+btn("Editar","concept",c.id,"edit")+btn(c.active?"Desactivar":"Activar","conceptToggle",c.id)+'</div>'])));
+}
+function editConcept(id){
+  const c=byId(db.concepts,id);
+  modal(c?"Editar concepto":"Nuevo concepto",
+    field("Nombre del concepto",input("name","text",'required maxlength="100" value="'+esc(c?.name)+'"'),true)+
+    field("Tipo",select("type",Notarial.conceptTypes.map(type=>[type,type]),c?.type))+
+    field("Cantidad",select("editable",[["no","Fija"],["yes","Editable"]],c?.editable?"yes":"no"))+
+    field("Inclusión",select("optional",[["no","Obligatoria"],["yes","Opcional"]],c?.optional?"yes":"no")),
+    async data=>{await perform("concept.save",{id,name:data.get("name"),type:data.get("type"),editable:data.get("editable")==="yes",optional:data.get("optional")==="yes"});});
+}
+function editTariff(id){
+  const service=byId(db.services,id);
+  if(!service)return;
+  const active=db.concepts.filter(c=>c.active);
+  if(!active.length&&!service.tariffConcepts?.length){toast("Crea un concepto activo en Mantenimiento.");return;}
+  const checkedFields=active.map(c=>{
+    const assigned=byId(service.tariffConcepts||[],c.id);
+    return '<fieldset class="field full tariff-fields"><legend>'+esc(c.name)+'</legend>'
+      +field("Agregar "+c.name,'<input name="enabled-'+c.id+'" type="checkbox" '+(assigned?"checked":"")+'>')
+      +field("Precio unitario en soles",moneyInput("price-"+c.id,assigned?assigned.price/100:0))
+      +field("Cantidad inicial",input("qty-"+c.id,"number",'required min="1" max="100000" step="1" value="'+(assigned?.defaultQuantity??1)+'"'))
+      +'</fieldset>';
+  }).join("");
+  modal("Conceptos de la tarifa",'<p class="notice field full">Servicio: '+esc(service.name)+' · Tarifa base '+soles(service.price)+'. Los conceptos seleccionados se añaden a la tarifa base.</p>'
+    +checkedFields,async data=>{
+      const concepts=active.filter(c=>data.has("enabled-"+c.id)).map(c=>({id:c.id,price:amount(data,"price-"+c.id),defaultQuantity:Number(data.get("qty-"+c.id))}));
+      await perform("service.tariff",{id,concepts});
+    },"Guardar tarifa");
+}
+function recordsScreen(){
+  const items=Object.entries(Notarial.records).flatMap(([area,list])=>list.map(record=>{
+    const rule=Notarial.registerRule(db,{area,record});
+    return [esc(area),esc(record),rule?.automatic?"Automática al concluir":"Manual",esc(rule?.prefix||"—"),
+      rule?.automatic&&rule.annual?"Anual":"—",btn("Configurar","register",area+"|"+record,"edit")];
+  }));
+  return heading("Registros por notaría","Configura la numeración de instrumentos por registro de la sede.")+maintenanceTabs("registros")
+    +panel("Registros de Operaciones y Legal",table(["Área","Registro","Numeración","Prefijo","Reinicio",""],items));
+}
+function editRegister(arg){
+  const [area,record]=arg.split("|");
+  const rule=Notarial.registerRule(db,{area,record});
+  modal("Configurar registro",
+    '<p class="notice field full">'+esc(area)+" · "+esc(record)+'</p>'+
+    field("Numeración",select("automatic",[["no","Manual"],["yes","Automática"]],rule?.automatic?"yes":"no"),true)+
+    field("Prefijo",input("prefix","text",'maxlength="12" value="'+esc(rule?.prefix)+'"'))+
+    field("Reinicio",select("annual",[["no","Continuo"],["yes","Por año"]],rule?.annual?"yes":"no")),
+    async data=>{await perform("register.configure",{area,record,prefix:data.get("prefix"),automatic:data.get("automatic")==="yes",annual:data.get("annual")==="yes"});});
+}
+function chargeTable(items){
+  return table(["Concepto","Tipo","Cantidad","Unitario","Importe"],items.map(item=>[
+    esc(item.name),esc(item.type),item.quantity,soles(item.unit),soles(item.total)
+  ]));
+}
+
+function maintenanceTabs(current){
+  return tabs("mantenimiento",[["servicios","Servicios"],["conceptos","Conceptos"],["registros","Registros por notaría"]],current);
+}
+function maintenance(view) {
+  if(view==="conceptos")return conceptsScreen();
+  if(view==="registros")return recordsScreen();
   return heading("Mantenimiento","Administra los servicios y las tarifas de referencia para nuevos trámites.",
     btn("Nuevo servicio","service","","plus","primary"))
-    +panel("Catálogo de servicios",table(["Servicio","Área","Tarifa","Estado","Acciones"],db.services.map(service=>[
-      esc(service.name),esc(service.area),soles(service.price),statusBadge(service.active?"Activo":"Inactivo",service.active?"good":"neutral"),
-      '<div class="actions">'+btn("Editar","service",service.id,"edit")+btn(service.active?"Desactivar":"Activar","toggleService",service.id)+'</div>'
+    +maintenanceTabs("servicios")
+    +panel("Catálogo de servicios",table(["Servicio","Área","Registro","Tarifa por trámite","Estado","Acciones"],db.services.map(service=>[
+      esc(service.name),esc(service.area),esc(Notarial.serviceRecord(service)||"Sin configurar"),soles(service.price),statusBadge(service.active?"Activo":"Inactivo",service.active?"good":"neutral"),
+      '<div class="actions">'+btn("Editar","service",service.id,"edit")+btn("Tarifas","serviceTariff",service.id)+btn(service.active?"Desactivar":"Activar","toggleService",service.id)+'</div>'
     ])))+panel("Usuarios de la sede",table(["Usuario","Perfil","Estado",""],(db.users||[]).map(user=>[
       esc(user.user),esc(user.role),statusBadge(user.active?"Activo":"Inactivo",user.active?"good":"neutral"),
       user.user!==account.user?btn(user.active?"Desactivar":"Activar","userToggle",user.user):""
@@ -255,16 +456,18 @@ const implementedOptions={
   "Legal":["Crear ticket","Plataforma","Consulta"],
   "Caja":["Cobrar","Apertura caja","Pendientes de pago","Trans. generales","Mov. caja anulados","Egresos","Cuadre resumen caja","Cierre x forma de pago"],
   "Cobranzas":["Convertir ordenes a comprobante","Estado de cuenta"],
-  "Mantenimiento":["Usuarios","Servicios","Logs"],
+  "Mantenimiento":["Usuarios","Servicios","Logs","Conceptos","Registros por notaria"],
   "Registros Publicos":["Despacho registral pendientes","Despacho registral solicitudes","Reporte RR. PP."],
   "Visita Notarial":["Reporte Cronologico","Reporte Alfabetico","Cartas notariales","Libros","Viajes","Poderes"],
   "Reportes":["Servicio Resumen","Ticket vs Comprobante","Documentos Digitales QR"],
   "Administración":["Clientes"],
   "Alertas":["Alertas Notariales","Ingresar Alertas"],
-  "Gestion":["Concluidas","Por Servicio","Saldo Recibo","Reporte Produccion"]
+  "Gestion":["Concluidas","Por Servicio","Saldo Recibo","Reporte Produccion"],
+  "CNL":["Reporte CNL"],
+  "UIF":["Reporte UIF"]
 };
 const modules = {
-  "Operaciones":"operaciones","Legal":"legal","Caja":"caja","Cobranzas":"cobranzas","Mantenimiento":"mantenimiento","Reportes":"reportes","Visita Notarial":"visita","Administración":"administracion","Alertas":"alertas","Gestion":"gestion","Registros Publicos":"registros"
+  "Operaciones":"operaciones","Legal":"legal","Caja":"caja","Cobranzas":"cobranzas","Mantenimiento":"mantenimiento","Reportes":"reportes","Visita Notarial":"visita","Administración":"administracion","Alertas":"alertas","Gestion":"gestion","CNL":"cnl","UIF":"uif","RO / UIF":"uif","Registros Publicos":"registros"
 };
 function coverageResults() {
   const query=normalize($('[data-filter="query"]').value);
@@ -286,7 +489,7 @@ let route;
 function filtered() {
   const value = name => $('[data-filter="'+name+'"]')?.value || "";
   const query=normalize(value("query"));
-  const contains=ticket=>normalize([ticketCode(ticket.id),caseCode(ticket),ticket.client,ticket.service,...payments(ticket).map(p=>p.receipt)].join(" ")).includes(query);
+  const contains=ticket=>normalize([ticketCode(ticket.groupId??ticket.id),caseCode(ticket),ticket.client,ticket.service,ticket.instrument,ticket.reference,...payments(ticket).map(p=>p.receipt)].join(" ")).includes(query);
   const base=db.tickets.filter(contains);
   const localDate = date => new Intl.DateTimeFormat("en-CA",{timeZone:"America/Lima",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(date));
   const byPeriod=()=>base.filter(ticket=>(!value("area") || value("area")===ticket.area)
@@ -295,7 +498,8 @@ function filtered() {
   switch(route.module) {
     case "operaciones": case "legal": {
       const area=route.module==="legal"?"Legal":"Operaciones";
-      return ticketTable(base.filter(ticket=>ticket.area===area
+      if(area==="Legal"&&["cronologico","alfabetico"].includes(route.view))return legalIndexResult(base,value,route.view);
+      return ticketTable(byPeriod().filter(ticket=>ticket.area===area
         && (value("stage")==="" || ticket.stage===Number(value("stage")))
         && (!value("payment") || paid(ticket)===(value("payment")==="paid"))),area);
     }
@@ -314,6 +518,7 @@ function filtered() {
         esc(row.name),row.count,soles(row.billed),soles(row.billed-row.due),soles(row.due)
       ]));
     }
+    case "cnl": return cnlResults(base,value);
     case "administracion": return clientsResult(query);
     case "gestion": return managementResult(byPeriod(),route.view);
     case "reportes": {
@@ -339,7 +544,8 @@ function access(module){
   if(!account)return false;
   if(["inicio","reportes","modulos"].includes(module))return true;
   if(module==="mantenimiento")return roleIn("administrador");
-  if(module==="administracion")return canApprove();
+  if(module==="administracion"||module==="uif")return canApprove();
+  if(module==="cnl")return roleIn("administrador","notario","legal");
   if(module==="gestion"||module==="alertas")return true;
   if(module==="auditoria")return canApprove();
   if(module==="operaciones")return roleIn("administrador","notario","operaciones","caja","archivo");
@@ -367,9 +573,11 @@ function render() {
   if (module==="operaciones" || module==="legal") {
     const area=module==="legal"?"Legal":"Operaciones";
     const ticket=db.tickets.find(t=>t.id===Number(view)&&t.area===area);
-    content=view ? (ticket ? ticketDetail(ticket) : heading("Trámite no encontrado","Comprueba la referencia en la bandeja.",link("Volver",module,"back"))) : proceedings(area);
+    if(module==="legal"&&["cronologico","alfabetico"].includes(view)) content=legalIndex(view);
+    else if(module==="operaciones"&&/^ticket-\d+$/.test(view||"")) content=groupedTicket(Number(view.slice(7)));
+    else content=view && view!=="bandeja" ? (ticket ? ticketDetail(ticket) : heading("Trámite no encontrado","Comprueba la referencia en la bandeja.",link("Volver",module,"back"))) : proceedings(area);
   } else {
-    content={inicio:home,caja:cash,cobranzas:collections,reportes:reports,mantenimiento:maintenance,modulos:coverage,documentos:documents,registros:registry,visita:visits,auditoria:audit,administracion:adminScreen,alertas:alertsScreen,gestion:management}[module](view);
+    content={inicio:home,caja:cash,cobranzas:collections,reportes:reports,mantenimiento:maintenance,modulos:coverage,documentos:documents,registros:registry,visita:visits,auditoria:audit,administracion:adminScreen,alertas:alertsScreen,gestion:management,cnl:cnlScreen,uif:uifScreen}[module](view);
   }
   $("#main").innerHTML=content;
   updateResults();
@@ -433,17 +641,97 @@ function loginScreen(message="") {
 }
 function createTicket(area) {
   const clients=(db.clients||[]).filter(c=>c.active);
-  const available=db.services.filter(s=>s.active&&s.area===area);
-  if(!available.length){modal("Servicios disponibles",'<p class="notice">Activa un servicio del área en Mantenimiento.</p>');return;}
+  const available=db.services.filter(s=>s.active&&s.area===area&&Notarial.serviceRecord(s)&&Notarial.tariffConcepts(db,s).every(item=>item.concept?.active));
+  if(!available.length){modal("Servicios disponibles",'<p class="notice">Comprueba que el servicio tenga registro configurado y conceptos activos en Mantenimiento.</p>');return;}
+  const options=available.map(s=>[s.id,s.name+" · "+soles(s.price)]);
+  const row=optional=>'<div class="ticket-service-row field full">'+
+    field("Servicio",select("service",optional?[["","Seleccionar servicio"],...options]:options,""))+
+    (area==="Operaciones"?field("Cantidad de trámites",input("quantity","number",'required value="1" min="1" max="20" step="1"')):"")
+    +(optional?btn("Quitar servicio","removeService"):"")+'<div class="ticket-concepts"></div></div>';
   modal(area==="Legal"?"Nuevo kardex":"Nuevo ticket",
     (clients.length?field("Ficha de cliente",select("clientId",[["","Registrar nombre manualmente"],...clients.map(c=>[c.id,c.name])],""),true):"")
+      +(clients.length?'<details class="field full"><summary>Buscar cliente por documento</summary>'
+        +'<div class="ticket-service-row">'+field("Tipo de documento",select("lookupType",Notarial.documentTypes.map(value=>[value,value]),"DNI"))
+        +field("Número de documento",input("lookupNumber","text",'maxlength="30"'))
+        +'<button type="button" class="button outline" id="lookup-client">'+icon("search")+'Buscar ficha</button></div>'
+        +'<p id="lookup-message" role="status" aria-live="polite"></p></details>':"")
       +field("Cliente",input("client","text",'maxlength="100" autocomplete="off" '+(clients.length?"":"required")),true)
-      +field("Servicio",select("service",available.map(s=>[s.id,s.name+" · "+soles(s.price)])),true)
+      +field("Referencia interna",input("reference","text",'maxlength="80"'),true)
+      +'<div id="ticket-services" class="field full">'+row(false)+'</div>'
+      +(area==="Operaciones"?'<div class="field full"><button type="button" class="button outline" id="add-ticket-service">'+icon("plus")+'Añadir servicio</button></div>':"")
+      +'<p id="ticket-estimate" class="notice field full"></p>'
       +field("Notas",'<textarea name="notes" rows="3" maxlength="500"></textarea>',true),
     async data=>{
-      const result=await perform("ticket.create",{clientId:data.get("clientId"),client:String(data.get("client")),service:data.get("service"),notes:String(data.get("notes"))});
-      return {path:(result.area==="Legal"?"legal":"operaciones")+"/"+result.id,message:"Trámite registrado."};
+      const items=Array.from(services.children,el=>{
+        const service=$('select[name="service"]',el).value;
+        const quantity=Number($('input[name="quantity"]',el)?.value??1);
+        const concepts=Object.fromEntries(Array.from(el.querySelectorAll("[data-concept-line]"),line=>[
+          line.dataset.conceptLine,$('[data-include]',line)?.checked===false?0:Number($('[data-qty]',line).value)
+        ]));
+        return {service,quantity,concepts};
+      }).filter(item=>item.service);
+      const result=await perform("ticket.create",{clientId:data.get("clientId"),client:String(data.get("client")),
+        items,reference:data.get("reference"),notes:String(data.get("notes"))});
+      const path=result.area==="Legal"?"legal/"+result.id:result.total>1?"operaciones/ticket-"+result.id:"operaciones/"+result.id;
+      return {path,message:result.total>1?"Ticket y sus trámites registrados.":"Trámite registrado."};
     },"Crear trámite");
+  const services=$("#ticket-services",dialog);
+  const updateConcepts=row=>{
+    const selected=byId(available,$('select[name="service"]',row).value);
+    const lines=selected?Notarial.tariffConcepts(db,selected):[];
+    $(".ticket-concepts",row).innerHTML=lines.length?
+      '<details open><summary>Conceptos por trámite</summary>'+lines.map(({id,concept,price,defaultQuantity})=>
+        '<div class="ticket-concept-line" data-concept-line="'+id+'" data-unit="'+price+'"><span>'+esc(concept.name)+'</span><span>'+soles(price)+'</span>'
+        +field("Cantidad de "+concept.name,input("concept-qty","number",'required min="1" max="100000" step="1" data-qty value="'+defaultQuantity+'" '+(concept.editable?"":"readonly")))
+        +(concept.optional?field("Incluir "+concept.name,'<input type="checkbox" data-include checked>'):"")+'</div>').join("")+'</details>':"";
+  };
+  const recalc=()=>{
+    let total=0;
+    for(const el of services.children){
+      const s=byId(available,$('select',el).value);
+      const qty=$('input[name="quantity"]',el);
+      if(qty){
+        qty.max=(s?.multiple??true)?"20":"1";
+        if(qty.max==="1"&&Number(qty.value)>1)qty.value=1;
+      }
+      const extras=Array.from(el.querySelectorAll("[data-concept-line]")).reduce((total,line)=>
+        total+($('[data-include]',line)?.checked===false?0:Number(line.dataset.unit)*Number($('[data-qty]',line).value)),0);
+      total+=((s?.price||0)+extras)*Number(qty?.value??1);
+    }
+    $("#ticket-estimate",dialog).textContent="Estimación de liquidación: "+soles(total);
+  };
+  updateConcepts(services.firstElementChild);
+  $("#add-ticket-service",dialog)?.addEventListener("click",()=>{
+    if(services.children.length<12)services.insertAdjacentHTML("beforeend",row(true));
+    recalc();
+  });
+  services.addEventListener("input",event=>{
+    if(event.target.matches('select[name="service"]'))updateConcepts(event.target.closest(".ticket-service-row"));
+    recalc();
+  });
+  services.addEventListener("click",event=>{
+    const remove=event.target.closest('[data-action="removeService"]');
+    if(remove){remove.closest(".ticket-service-row").remove();recalc();}
+  });
+  $("#lookup-client",dialog)?.addEventListener("click",async event=>{
+    const button=event.currentTarget,form=button.form;
+    const message=$("#lookup-message",form);
+    button.disabled=true;
+    try{
+      const {client}=await api("client-by-document",{
+        documentType:form.elements.lookupType.value,documentNumber:form.elements.lookupNumber.value
+      });
+      if(!form.isConnected)return;
+      if(client){
+        const select=form.elements.clientId;
+        if(!Array.from(select.options).some(item=>item.value===client.id))select.add(new Option(client.name,client.id));
+        select.value=client.id;
+        message.textContent="Ficha seleccionada: "+client.name;
+      }else message.textContent="No se encontró una ficha activa para ese documento.";
+    }catch(e){if(form.isConnected)message.textContent=e.message;}
+    finally{button.disabled=false;}
+  });
+  recalc();
 }
 function opening() {
   modal("Abrir caja",field("Fondo inicial en soles",moneyInput("fund",0),true),async data=>{
@@ -485,11 +773,18 @@ function createOrder(){
 }
 function editService(id){
   const existing=byId(db.services,id);
+  const buildRecords=area=>[["","Sin configurar"],...Notarial.records[area].map(r=>[r,r])];
   modal(existing?"Editar servicio":"Nuevo servicio",
     field("Nombre",input("name","text",'required maxlength="100" value="'+esc(existing?.name)+'"'),true)
       +field("Área",select("area",[["Operaciones","Operaciones"],["Legal","Legal"]],existing?.area))
-      +field("Tarifa en soles",moneyInput("price",existing ? existing.price/100 : "")),
-    async data=>{await perform("service.save",{id,name:data.get("name"),area:data.get("area"),price:amount(data,"price")});});
+      +field("Tarifa en soles",moneyInput("price",existing ? existing.price/100 : ""))
+      +field("Registro del servicio",select("record",buildRecords(existing?.area||"Operaciones"),existing?Notarial.serviceRecord(existing):""),true)
+      +field("Varios trámites por línea",select("multiple",[["yes","Permitidos"],["no","Solo uno"]],(existing?.multiple??true)?"yes":"no"),true),
+    async data=>{await perform("service.save",{id,name:data.get("name"),area:data.get("area"),price:amount(data,"price"),
+      record:data.get("record"),multiple:data.get("multiple")==="yes"});});
+  $('select[name="area"]',dialog).addEventListener("change",event=>{
+    $('select[name="record"]',dialog).innerHTML=selectOptions(buildRecords(event.currentTarget.value),"");
+  });
 }
 function updateTicket(action,id){
   const ticket=byId(db.tickets,id);
@@ -504,9 +799,11 @@ function updateTicket(action,id){
   }else if(action==="return"){
     reasonModal("Devolver trámite","ticket.return",{id},"Devolver");
   }else if(ticket.stage===3){
-    modal("Concluir trámite",'<p class="notice field full">El cierre requiere saldo liquidado y documento interno aprobado. Registra la referencia del instrumento cuando corresponda.</p>'
-      +field("Referencia de instrumento",input("instrument","text",'maxlength="55" '+(ticket.area==="Legal"?"required":"")),true),
-      async data=>{await perform("ticket.advance",{id,instrument:String(data.get("instrument"))});},"Concluir");
+    const automatic=Notarial.registerRule(db,ticket)?.automatic;
+    modal("Concluir trámite",'<p class="notice field full">El cierre requiere saldo liquidado y documento interno aprobado.'
+      +(automatic?' El número de instrumento se asignará con la serie configurada para el registro.':' Registra la referencia del instrumento cuando corresponda.')+'</p>'
+      +(automatic?"":field("Referencia de instrumento",input("instrument","text",'maxlength="55" '+(ticket.area==="Legal"?"required":"")),true)),
+      async data=>{await perform("ticket.advance",{id,instrument:String(data.get("instrument")??"")});},"Concluir");
   }else{
     execute("ticket.advance",{id});
   }
@@ -621,8 +918,8 @@ function adminScreen(){
 }
 function clientsResult(query){
   const matching=db.clients.filter(c=>normalize(c.name+" "+c.reference).includes(query));
-  return table(["Cliente","Referencia interna","Contacto","Trámites vinculados","Estado","Acciones"],matching.map(c=>[
-    esc(c.name),esc(c.reference||"—"),esc(c.contact||"—"),db.tickets.filter(t=>t.clientId===c.id).length,
+  return table(["Cliente","Tipo","Referencia interna","Contacto","Trámites vinculados","Estado","Acciones"],matching.map(c=>[
+    esc(c.name),esc(c.personType||"—"),esc(c.reference||"—"),esc(c.contact||"—"),db.tickets.filter(t=>t.clientId===c.id).length,
     statusBadge(c.active?"Activo":"Inactivo",c.active?"good":"neutral"),
     '<div class="actions">'+btn("Editar","client",c.id,"edit")+btn(c.active?"Desactivar":"Activar","clientToggle",c.id)+'</div>'
   ]));
@@ -631,6 +928,12 @@ function editClient(id){
   const client=byId(db.clients,id);
   modal(client?"Editar ficha de cliente":"Nuevo cliente",
     field("Nombre o razón social",input("name","text",'required maxlength="100" value="'+esc(client?.name)+'"'),true)
+      +field("Tipo de persona",select("personType",Notarial.personTypes.map(value=>[value,value]),client?.personType||"Natural"),true)
+      +field("Tipo de documento",select("documentType",[["","Sin documentar"],...Notarial.documentTypes.map(value=>[value,value])],client?.document?.type||""))
+      +field("Número de documento",input("documentNumber","text",'maxlength="30" value="'+esc(client?.document?.number)+'"'))
+      +field("Dirección",input("address","text",'maxlength="180" value="'+esc(client?.address)+'"'),true)
+      +field("Ubigeo",input("ubigeo","text",'inputmode="numeric" maxlength="6" value="'+esc(client?.ubigeo)+'"'))
+      +field("Correo",input("email","email",'maxlength="120" value="'+esc(client?.email)+'"'))
       +field("Referencia interna",input("reference","text",'maxlength="60" value="'+esc(client?.reference)+'"'),true)
       +field("Contacto",input("contact","text",'maxlength="120" value="'+esc(client?.contact)+'"'),true),
     async data=>{await perform("client.save",{id,...Object.fromEntries(data)});},"Guardar ficha");
@@ -737,7 +1040,7 @@ function search() {
   const el=$("#search-all");
   const update=()=>{
     const query=normalize(el.value.trim());
-    const found=query?db.tickets.filter(t=>normalize(caseCode(t)+" "+ticketCode(t.id)+" "+t.client+" "+t.service).includes(query)).slice(0,12):[];
+    const found=query?db.tickets.filter(t=>normalize(caseCode(t)+" "+ticketCode(t.groupId??t.id)+" "+t.client+" "+t.service).includes(query)).slice(0,12):[];
     $("#search-results").innerHTML=found.map(t=>'<a class="result-link" href="#'+(t.area==="Legal"?"legal":"operaciones")+'/'+t.id+'"><strong>'+caseCode(t)+'</strong> · '+esc(t.client)+'<br><small>'+esc(t.service)+'</small></a>').join("")
       || '<p class="empty">'+(query?"No se encontraron coincidencias.":"Escribe para buscar en Operaciones y Legal.")+'</p>';
   };
@@ -756,6 +1059,19 @@ document.addEventListener("click",event=>{
     switch(action.dataset.action){
       case "close":dialog.close();break;
       case "ticket":createTicket(arg);break;
+      case "actData":editAct(arg);break;
+      case "cnlValidate":{
+        const ids=Array.from(document.querySelectorAll("[data-cnl-id]:checked"),item=>item.dataset.cnlId);
+        if(ids.length)execute("cnl.validate",{ids});else toast("Selecciona al menos un kardex.");
+        break;
+      }
+      case "cnlCsv":saveCsv([["Kardex","Instrumento","Registro","Escritura","Validación","Observaciones","Envío","Referencia externa"],
+        ...cnlSelection.map(t=>[caseCode(t),t.instrument,t.record,t.act?.date,Notarial.cnlStatus(t),(t.cnl?.issues||[]).join(" / "),
+          t.cnl?.send||"Por transmitir",t.cnl?.result?.reference])],"bandeja-cnl-"+today());break;
+      case "cnlResult":cnlResultModal(arg);break;
+      case "uifPrepare":prepareUif();break;
+      case "uifReview":execute("uif.review",{id:arg});break;
+      case "uifCsv":exportUif(arg);break;
       case "client":editClient(arg);break;
       case "clientToggle":
         modal("Cambiar estado del cliente",'<p class="notice field full">Las fichas históricas mantienen su referencia original.</p>',
@@ -786,6 +1102,10 @@ document.addEventListener("click",event=>{
           async()=>{await perform("ticket.participant.remove",{id,participant});},"Retirar");break;
       }
       case "service":editService(arg);break;
+      case "serviceTariff":editTariff(arg);break;
+      case "concept":editConcept(arg);break;
+      case "conceptToggle":execute("concept.toggle",{id:arg});break;
+      case "register":editRegister(arg);break;
       case "toggleService":execute("service.toggle",{id:arg});break;
       case "document":createDocument(arg);break;
       case "documentView":navTo("documentos/"+arg);break;
@@ -830,6 +1150,8 @@ document.addEventListener("click",event=>{
           async()=>{await perform("user.toggle",{user:arg});},"Confirmar");break;
       case "logout":
         api("logout",{}).then(()=>{account=null;db=Notarial.initial();loginScreen();}).catch(e=>toast(e.message));break;
+      case "indexCsv":saveCsv([["Fecha","Instrumento","Kardex","Registro","Cliente","Servicio"],
+        ...indexSelection.map(t=>[t.act.date,t.instrument,caseCode(t),t.record,t.client,t.service])],"indice-escrituras-"+route.view);break;
       case "export":exportCsv();break;
       case "exportClosure":exportClosure(arg);break;
       case "refresh":refresh();break;
